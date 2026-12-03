@@ -1,0 +1,8 @@
+requests
+colorama
+pyfiglet
+python-dotenv
+azure-identity
+pytest
+pytest-cov
+flake8
