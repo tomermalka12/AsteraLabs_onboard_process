@@ -12,6 +12,11 @@ from colorama import Fore, Style, init
 import pyfiglet
 from dotenv import load_dotenv
 
+if __package__:
+    from .progress import report
+else:
+    from progress import report
+
 load_dotenv()
 init(autoreset=True)
 
@@ -117,7 +122,7 @@ def get_workspace_repositories(workspace, headers):
             url = data.get("next")
         else:
             print(f"{Fore.RED}Error fetching repositories for workspace '{workspace}': {res.status_code}")
-            break
+            sys.exit(1)
 
     return repositories
 
@@ -131,6 +136,9 @@ def get_explicit_permission(workspace, repo_slug, source_uuid, headers):
         # Only treat actual permission levels ('read', 'write', 'admin') as valid access
         if perm and str(perm).lower() in ["read", "write", "admin"]:
             return str(perm).lower()
+    elif res.status_code != 404:
+        print(f"Error checking permission on '{repo_slug}': HTTP {res.status_code} - {res.text}")
+        sys.exit(1)
     return None
 
 def grant_explicit_permission(workspace, repo_slug, target_uuid, permission, headers):
@@ -146,6 +154,7 @@ def grant_explicit_permission(workspace, repo_slug, target_uuid, permission, hea
         return False
 
 def main():
+    report(0, "Reading inputs")
     visual_start_script()
     token = get_bitbucket_token()
     headers = {
@@ -155,20 +164,24 @@ def main():
 
     workspace, source_user, target_user = get_interactive_inputs()
 
+    report(5, "Resolving users")
     print(f"\n{Fore.CYAN}Resolving user UUIDs...")
     source_uuid = get_user_uuid(source_user, workspace, headers)
     target_uuid = get_user_uuid(target_user, workspace, headers)
 
+    report(15, "Fetching repositories")
     print(f"\n{Fore.CYAN}Fetching all repositories in workspace '{workspace}'...")
     repos = get_workspace_repositories(workspace, headers)
 
     if not repos:
         print(f"{Fore.YELLOW}No repositories found in workspace '{workspace}'.")
+        report(99, "Scan finished", "No repositories found. No changes were made.")
         return
 
     print(f"{Fore.CYAN}Found {len(repos)} total repositories. Scanning for EXPLICIT direct permissions...\n")
 
     pending_mirrors = []
+    report(20, "Scanning explicit repository permissions")
 
     for idx, repo in enumerate(repos, 1):
         repo_name = repo.get("name", repo["slug"])
@@ -181,6 +194,7 @@ def main():
             pending_mirrors.append({"slug": repo_slug, "name": repo_name, "permission": permission})
         else:
             print(f"[{idx}/{len(repos)}] {Fore.LIGHTBLACK_EX}• Skipped (No direct permission / Inherited via Group){Style.RESET_ALL}: {repo_name}")
+        report(20 + int(40 * idx / len(repos)), f"Scanned {idx} of {len(repos)} repositories")
 
     # ==========================================
     # POST-SCAN SUMMARY & DRY-RUN PREVIEW
@@ -194,6 +208,7 @@ def main():
 
     if not pending_mirrors:
         print(f"{Fore.YELLOW}No explicit individual permissions found for source user in workspace '{workspace}'. Nothing to mirror.\n")
+        report(99, "Scan finished", f"Scanned {len(repos)} repositories. No explicit permissions to mirror.")
         return
 
     print(f"\nThe following {len(pending_mirrors)} repository/repositories will be granted to target user '{target_user}':\n")
@@ -207,22 +222,32 @@ def main():
 
     if confirm != 'y':
         print(f"\n{Fore.YELLOW}Operation canceled. No permission changes were made.")
+        report(99, "Preview finished",
+               f"Scanned {len(repos)} repositories; found {len(pending_mirrors)} explicit permissions. "
+               "Preview only: no changes were made.")
         return
 
     # Execution Phase
     print(f"\n{Fore.CYAN}Applying permission changes...\n")
     successful_mirrors = []
 
-    for item in pending_mirrors:
+    for index, item in enumerate(pending_mirrors, 1):
         print(f"Updating '{item['name']}'...")
         success = grant_explicit_permission(workspace, item['slug'], target_uuid, item['permission'], headers)
         if success:
             successful_mirrors.append(item)
+        report(60 + int(39 * index / len(pending_mirrors)),
+               f"Processed {index} of {len(pending_mirrors)} permission updates")
 
     print("\n" + Fore.CYAN + "=" * 70)
     print(Fore.GREEN + Style.BRIGHT + "                     EXECUTION SUMMARY")
     print(Fore.CYAN + "=" * 70)
     print(f"{Fore.GREEN}Successfully updated {len(successful_mirrors)} of {len(pending_mirrors)} repositories.{Style.RESET_ALL}\n")
+    failed = len(pending_mirrors) - len(successful_mirrors)
+    report(99, "Permission processing finished",
+           f"Updated {len(successful_mirrors)} of {len(pending_mirrors)} repositories; failed {failed}.")
+    if failed:
+        sys.exit(1)
 
 if __name__ == "__main__":
     main()

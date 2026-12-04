@@ -1,6 +1,8 @@
 FROM python:3.12-slim
-WORKDIR /app
-COPY requirements.txt .
+WORKDIR /srv/backend
+COPY backend/requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
-COPY . .
-CMD ["python", "-c", "print('backend placeholder - add API entry point in app/main.py')"]
+COPY backend/ .
+COPY frontend/ /srv/frontend/
+EXPOSE 8000
+CMD ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000"]

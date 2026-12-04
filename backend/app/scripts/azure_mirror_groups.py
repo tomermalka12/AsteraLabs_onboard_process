@@ -13,6 +13,11 @@ from colorama import Fore, Style, init
 import pyfiglet
 import requests
 
+if __package__:
+    from .progress import report
+else:
+    from progress import report
+
 init(autoreset=True)
 
 
@@ -106,13 +111,16 @@ def add_user_to_group(group_id, group_name, target_object_id, headers):
         print(
             f"{Fore.GREEN}Successfully added user to group: '{group_name}' ({group_id})"
         )
+        return True
     else:
         print(
             f"{Fore.RED}Failed to add user to group '{group_name}' ({group_id}): {response.text}"
         )
+        return False
 
 
 def main():
+    report(0, "Reading inputs")
     # 1. Fetch Environment Variables & Token
     source_user = os.environ.get("AZURE_SOURCE_USER")
     target_user = os.environ.get("AZURE_TARGET_USER")
@@ -120,7 +128,9 @@ def main():
     if not source_user or not target_user:
         source_user, target_user = get_users_from_input()
 
+    report(5, "Authenticating with Azure")
     token = get_graph_token()
+    report(15, "Resolving target user")
     headers = {
         "Authorization": f"Bearer {token}",
         "Content-Type": "application/json",
@@ -137,9 +147,11 @@ def main():
         sys.exit(1)
 
     # 3. Get groups for both users
+    report(25, "Fetching source groups")
     print(f"Fetching groups for source user: {source_user}...")
     source_groups = get_user_group_ids(source_user, headers)
 
+    report(40, "Fetching target groups")
     print(f"Fetching groups for target user: {target_user}...")
     target_groups = get_user_group_ids(target_user, headers)
 
@@ -150,16 +162,31 @@ def main():
     print(
         f"\n{Fore.CYAN}--- Starting Group Membership Sync ---{Style.RESET_ALL}"
     )
-    for group in source_groups:
+    copied = skipped = failed = 0
+    report(50, "Comparing group memberships")
+    for index, group in enumerate(source_groups, 1):
         if group["id"] not in target_group_ids:
             print(f"Copying group membership: '{group['name']}'...")
-            add_user_to_group(
+            success = add_user_to_group(
                 group["id"], group["name"], target_object_id, headers
             )
+            if success:
+                copied += 1
+            else:
+                failed += 1
         else:
+            skipped += 1
             print(
                 f"{Fore.YELLOW}Target user is already in group: '{group['name']}'"
             )
+        report(50 + int(49 * index / len(source_groups)),
+               f"Processed {index} of {len(source_groups)} groups")
+
+    summary = f"Copied {copied} groups; already a member of {skipped}; failed {failed}."
+    print(summary)
+    report(99, "Group processing finished", summary)
+    if failed:
+        sys.exit(1)
 
 
 if __name__ == "__main__":

@@ -1,0 +1,59 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Astera Labs | Onboard Process</title>
+  <link rel="icon" href="/favicon.png">
+  <link rel="stylesheet" href="/styles.css">
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <img class="logo" src="/logo.svg" alt="Astera Labs">
+      <span class="brand-sub">Onboard Process Console</span>
+    </div>
+    <input id="search" type="search" placeholder="Search scripts...">
+  </header>
+
+  <main>
+    <div id="filters" class="filters"></div>
+    <section id="grid" class="grid"></section>
+  </main>
+
+  <div id="modal" class="modal hidden">
+    <div class="panel">
+      <button id="close" class="close" aria-label="Close">&times;</button>
+      <h2 id="m-title"></h2>
+      <p id="m-purpose" class="muted"></p>
+      <div id="m-warning" class="warning hidden">This script can modify users, groups or permissions.</div>
+      <form id="form"></form>
+      <div class="actions">
+        <button id="run" class="btn primary">Run script</button>
+        <button id="retry-status" class="btn hidden">Refresh run status</button>
+        <span id="status" class="badge hidden"></span>
+      </div>
+      <section id="progress-section" class="run-progress hidden" aria-live="polite">
+        <div class="progress-label">
+          <span id="progress-phase">Starting script</span>
+          <span id="progress-percent"></span>
+        </div>
+        <progress id="progress-bar" max="100" aria-label="Script progress"></progress>
+      </section>
+      <section id="summary" class="run-summary hidden" aria-live="polite">
+        <h3 id="summary-title"></h3>
+        <p id="summary-text"></p>
+        <ul id="summary-issues"></ul>
+      </section>
+      <section id="jenkins-tracking" class="run-summary hidden" aria-live="polite">
+        <h3>Jenkins pipeline</h3>
+        <p id="jenkins-message"></p>
+        <a id="jenkins-link" class="hidden" target="_blank" rel="noopener noreferrer">Open Jenkins dashboard</a>
+      </section>
+      <pre id="output" class="output hidden"></pre>
+    </div>
+  </div>
+
+  <script src="/app.js"></script>
+</body>
+</html>

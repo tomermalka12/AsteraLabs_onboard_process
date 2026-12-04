@@ -1,0 +1,16 @@
+[Unit]
+Description=Astera Onboard Process App
+StartLimitIntervalSec=60
+StartLimitBurst=5
+
+[Service]
+Type=simple
+WorkingDirectory=%h/astera_onboard_process_app/backend
+ExecStart=%h/.venv/bin/python3 -m uvicorn app.main:app --host 127.0.0.1 --port 8000
+Restart=on-failure
+RestartSec=5
+TimeoutStopSec=30
+UMask=0077
+
+[Install]
+WantedBy=default.target
