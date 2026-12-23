@@ -21,11 +21,13 @@ def fetch_run(app_url, run_id):
         raise ValueError("APP_URL must be an HTTP(S) URL reachable from the Jenkins agent.")
     with urlopen(f"{app_url.rstrip('/')}/api/jobs/{run_id}", timeout=10) as response:
         job = json.load(response)
-    if job.get("id") != run_id or job.get("status") not in ("running", "success", "failed"):
+    if job.get("id") != run_id or job.get("status") not in ("running", "success", "partial", "failed"):
         raise ValueError("The app returned an invalid run status.")
     snapshot = {key: job[key] for key in (
         "id", "script_id", "status", "progress", "phase", "summary", "issues", "exit_code",
     )}
+    if "group_failures" in job:
+        snapshot["group_failures"] = job["group_failures"]
     REPORT.parent.mkdir(parents=True, exist_ok=True)
     REPORT.write_text(json.dumps(snapshot, indent=2), encoding="utf-8")
     return snapshot
@@ -54,6 +56,8 @@ def report_result():
     print(job["summary"] or "No summary was provided; review the output in the app.")
     for issue in job["issues"]:
         print(f"Issue: {issue}")
+    for failure in job.get("group_failures", []):
+        print(f"Group not mirrored ({failure['service']}): {failure['group']}")
     return 0 if job["status"] == "success" else 1
 
 

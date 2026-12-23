@@ -13,6 +13,22 @@
 
 Clear-Host
 
+function Send-AsteraProgress {
+    param([int]$Percent, [string]$Phase, [string]$Summary = $null)
+    if ($env:ASTERA_PROGRESS -eq "1") {
+        Write-Output ("ASTERA_PROGRESS:" + (@{ progress = $Percent; phase = $Phase; summary = $Summary } | ConvertTo-Json -Compress))
+    }
+}
+
+function Send-AsteraChange {
+    param([string]$Action, [string]$Target, [string]$Status, [string]$Detail = $null)
+    if ($env:ASTERA_PROGRESS -eq "1") {
+        Write-Output ("ASTERA_CHANGE:" + (@{ action = $Action; target = $Target; status = $Status; detail = $Detail } | ConvertTo-Json -Compress))
+    }
+}
+
+Send-AsteraProgress 0 "Starting"
+
 Write-Host "============================================================" -ForegroundColor Cyan
 Write-Host "       Bulk Add Users to Distribution Group (PowerShell)    " -ForegroundColor Cyan
 Write-Host "============================================================" -ForegroundColor Cyan
@@ -26,10 +42,11 @@ $CsvFilePath = "/mnt/c/Users/TomerMalkaPinto/OneDrive - Astera Labs, Inc/Documen
 # 1. Validate CSV File Existence
 if (-not (Test-Path -Path $CsvFilePath)) {
     Write-Host "[✗ ERROR] CSV file not found at path: '$CsvFilePath'" -ForegroundColor Red
-    exit
+    exit 1
 }
 
 # 2. Verify Exchange Online Connection
+Send-AsteraProgress 5 "Connecting to Exchange Online"
 try {
     $null = Get-OrganizationConfig -ErrorAction Stop
     Write-Host "[✓ SUCCESS] Active connection to Exchange Online confirmed!" -ForegroundColor Green
@@ -40,6 +57,7 @@ catch {
 }
 
 # 3. Prompt User for Group Email Interactively
+Send-AsteraProgress 15 "Resolving distribution group"
 $GroupEmail = ""
 while ([string]::IsNullOrWhiteSpace($GroupEmail)) {
     $GroupEmail = Read-Host "Enter the distribution group email address"
@@ -55,16 +73,18 @@ try {
 }
 catch {
     Write-Host "[✗ ERROR] Distribution group '$GroupEmail' was not found in Exchange Online." -ForegroundColor Red
-    exit
+    exit 1
 }
 
 # 4. Import CSV Content (Handles CSV without Headers)
+Send-AsteraProgress 25 "Reading CSV file"
 Write-Host "[i INFO] Reading CSV file..." -ForegroundColor Blue
 $Users = Import-Csv -Path $CsvFilePath -Header "UserEmail"
 $TotalUsers = $Users.Count
 
 if ($TotalUsers -eq 0) {
     Write-Host "[! WARN] CSV file is empty. No users to add." -ForegroundColor Yellow
+    Send-AsteraProgress 99 "Nothing to add" "The CSV file is empty. No changes were made."
     exit
 }
 
@@ -85,9 +105,11 @@ $Index = 1
 foreach ($User in $Users) {
     $Email = $User.UserEmail.Trim()
     $Progress = "[$Index/$TotalUsers]"
+    Send-AsteraProgress ([int](30 + 69 * $Index / $TotalUsers)) "Processed $Index of $TotalUsers users"
 
     if ([string]::IsNullOrWhiteSpace($Email) -or $Email -notlike "*@*") {
         Write-Host "$Progress [! WARN] Row ${Index}: Invalid email format ('$Email'). Skipping..." -ForegroundColor Yellow
+        Send-AsteraChange "Add to group" "CSV row $Index" "skipped" "Invalid email format"
         $SkippedCount++
         $Index++
         continue
@@ -97,6 +119,7 @@ foreach ($User in $Users) {
         # Add member to Distribution Group
         Add-DistributionGroupMember -Identity $GroupEmail -Member $Email -ErrorAction Stop
         Write-Host "$Progress [✓ SUCCESS] Added $Email to $GroupEmail" -ForegroundColor Green
+        Send-AsteraChange "Add to group" $Email "applied" "Added to $GroupEmail"
         $AddedCount++
     }
     catch {
@@ -104,10 +127,12 @@ foreach ($User in $Users) {
         # Check if error is due to user already being a member
         if ($ErrMsg -like "*already exists*") {
             Write-Host "$Progress [! WARN] $Email is already a member of the group." -ForegroundColor Yellow
+            Send-AsteraChange "Add to group" $Email "skipped" "Already a member of $GroupEmail"
             $SkippedCount++
         }
         else {
             Write-Host "$Progress [✗ ERROR] Failed to add ${Email}: ${ErrMsg}" -ForegroundColor Red
+            Send-AsteraChange "Add to group" $Email "failed" $ErrMsg
             $FailedCount++
         }
     }
@@ -126,4 +151,6 @@ Write-Host "  • Successfully Added: $AddedCount" -ForegroundColor Green
 Write-Host "  • Skipped / Already Member: $SkippedCount" -ForegroundColor Yellow
 Write-Host "  • Failed: $FailedCount" -ForegroundColor Red
 Write-Host "  • Total Processed: $TotalUsers" -ForegroundColor Cyan
+Send-AsteraProgress 99 "Group processing finished" "Added $AddedCount users; skipped $SkippedCount; failed $FailedCount."
+if ($FailedCount -gt 0) { exit 1 }
 Write-Host ""

@@ -1,5 +1,19 @@
 const $ = (id) => document.getElementById(id);
 const ANSI = /\u001b\[[0-9;]*[A-Za-z]/g;
+const CHANGE_STATUSES = [
+  ["applied", "Applied"], ["preview", "Preview"], ["skipped", "Skipped"],
+  ["failed", "Failed"], ["info", "Info"],
+];
+const onboarding = {
+  id: "onboarding",
+  name: "Automatic onboarding",
+  purpose: "Use emails valid in both services. Atlassian runs after Azure finishes, even if some groups fail.",
+  inputs: [
+    {key: "source_user", label: "Source user email", type: "email"},
+    {key: "target_user", label: "Target user email", type: "email"},
+  ],
+};
+let onboardingInputs = {};
 
 let scripts = [];
 let category = "All";
@@ -70,16 +84,28 @@ function openModal(script) {
   clearTimeout(pollTimer);
   viewVersion += 1;
   current = script;
+  const workflow = script === onboarding;
+  $("modal").classList.toggle("onboarding", workflow);
+  $("run").textContent = workflow ? "Start onboarding" : "Run script";
   $("m-title").textContent = script.name;
   $("m-purpose").textContent = script.purpose;
-  $("m-warning").classList.toggle("hidden", !script.modifies);
+  $("m-warning").classList.toggle("hidden", !workflow && !script.modifies);
+  $("m-warning").textContent = workflow
+    ? "This adds missing groups in both services. If a step fails, earlier additions are not undone."
+    : "This script can modify users, groups or permissions.";
+  $("onboarding-steps").classList.toggle("hidden", !workflow);
+  if (workflow) renderSteps();
   $("status").classList.add("hidden");
-  $("output").classList.add("hidden");
+  $("output-wrap").classList.add("hidden");
   $("output").textContent = "";
+  $("live").classList.add("hidden");
   $("run").disabled = false;
   $("retry-status").classList.add("hidden");
   $("progress-section").classList.add("hidden");
   $("summary").classList.add("hidden");
+  $("changes").classList.add("hidden");
+  $("group-failures").classList.add("hidden");
+  $("errors").classList.add("hidden");
   $("jenkins-tracking").classList.add("hidden");
 
   $("form").replaceChildren(...script.inputs.map((f) => {
@@ -97,8 +123,12 @@ function openModal(script) {
       el.value = f.default || f.options[0];
     } else {
       el = document.createElement("input");
-      el.type = "text";
+      el.type = f.type || "text";
       el.autocomplete = "off";
+      if (workflow) {
+        el.required = true;
+        el.value = onboardingInputs[f.key] || "";
+      }
     }
     el.name = f.key;
     label.append(el);
@@ -109,7 +139,15 @@ function openModal(script) {
   if (job) {
     showJob(job);
     $("run").disabled = job.status === "running";
-    if (needsPolling(job)) poll(job.id, script.id, viewVersion);
+    if (job.id && needsPolling(job)) poll(job.id, script.id, viewVersion);
+  }
+  $("modal").querySelector(".panel").scrollTop = 0;
+  if (workflow) {
+    $("form").oninput = () => $("form").elements.target_user.setCustomValidity("");
+    if (job) $("onboarding-steps").scrollIntoView({block: "start"});
+    else $("form").elements.source_user.focus();
+  } else {
+    $("form").oninput = null;
   }
 }
 
@@ -117,31 +155,115 @@ function closeModal() {
   viewVersion += 1;
   clearTimeout(pollTimer);
   $("modal").classList.add("hidden");
+  if (current === onboarding) $("open-onboarding").focus();
+}
+
+function renderSteps(steps = [
+  {name: "Azure Mirror User Groups", status: "pending"},
+  {name: "Atlassian Mirror User Groups", status: "pending"},
+]) {
+  const labels = {
+    pending: "Waiting", running: "Running", success: "Succeeded", partial: "Completed with issues",
+    failed: "Failed", skipped: "Not run",
+  };
+  $("onboarding-steps").replaceChildren(...steps.map((step, i) => {
+    const item = document.createElement("li");
+    item.className = step.status;
+    const title = document.createElement("strong");
+    title.textContent = `${i + 1}. ${step.name}`;
+    const status = document.createElement("span");
+    status.className = `badge ${step.status}`;
+    status.textContent = labels[step.status] + (step.status === "running" ? ` ${step.progress}%` : "");
+    item.append(title, status);
+    if (step.summary || step.status === "running") {
+      const detail = document.createElement("small");
+      detail.textContent = step.summary || step.phase;
+      item.append(detail);
+    }
+    return item;
+  }));
+}
+
+function renderChanges(job) {
+  const changes = job.changes || [];
+  const finished = job.status !== "running";
+  $("changes").classList.toggle("hidden", !changes.length && !finished);
+  const counts = CHANGE_STATUSES
+    .map(([status, label]) => [label, changes.filter((c) => c.status === status).length])
+    .filter(([, n]) => n > 0)
+    .map(([label, n]) => `${n} ${label}`);
+  $("changes-counts").textContent = changes.length
+    ? counts.join(" · ")
+    : "This script did not report any changes.";
+  $("changes-list").replaceChildren(...changes.map((c) => {
+    const li = document.createElement("li");
+    const badge = document.createElement("span");
+    badge.className = "change-status " + c.status;
+    badge.textContent = (CHANGE_STATUSES.find(([s]) => s === c.status) || [, c.status])[1];
+    const text = document.createElement("span");
+    text.textContent = `${c.action}: ${c.target}` + (c.detail ? ` - ${c.detail}` : "");
+    li.append(badge, text);
+    return li;
+  }));
+}
+
+function renderErrors(job) {
+  const errors = [...(job.issues || [])];
+  if (!job.group_failures) {
+    (job.changes || []).filter((c) => c.status === "failed").forEach((c) => {
+      errors.push(`${c.action}: ${c.target}` + (c.detail ? ` - ${c.detail}` : ""));
+    });
+  }
+  const unique = [...new Set(errors)];
+  $("errors").classList.toggle("hidden", !unique.length);
+  $("errors-list").replaceChildren(...unique.map((error) => {
+    const li = document.createElement("li");
+    li.textContent = error;
+    return li;
+  }));
 }
 
 function showJob(job) {
+  if (current === onboarding) {
+    renderSteps(job.steps);
+    const failures = job.group_failures || [];
+    $("group-failures").classList.toggle("hidden", !failures.length);
+    $("group-failures-list").replaceChildren(...failures.map(({service, group, detail}) => {
+      const item = document.createElement("li");
+      item.textContent = `${service}: ${group}${detail ? ` - ${detail}` : ""}`;
+      return item;
+    }));
+    for (const input of $("form").elements) input.readOnly = job.status === "running";
+  }
   const badge = $("status");
   badge.className = "badge " + job.status;
   badge.textContent = job.status === "running" ? "Running..." :
-    job.status === "success" ? "Succeeded" : `Failed (exit ${job.exit_code})`;
+    job.status === "partial" ? "Completed with issues" :
+    job.status === "success" ? "Succeeded" : job.steps ? "Failed" : `Failed (exit ${job.exit_code})`;
   $("progress-section").className = "run-progress " + job.status;
   $("progress-phase").textContent = job.phase;
-  const bar = $("progress-bar");
+  const track = $("progress-track");
+  const fill = $("progress-fill");
+  const percent = $("progress-percent");
+  track.classList.toggle("indeterminate", job.progress === null && job.status === "running");
   if (job.progress === null) {
-    bar.removeAttribute("value");
-    $("progress-percent").textContent = job.status === "running" ? "Measuring..." : "Stopped";
+    fill.style.width = job.status === "running" ? "" : "0%";
+    track.removeAttribute("aria-valuenow");
+    percent.textContent = job.status === "running" ? "Starting…" : "Stopped";
   } else {
-    bar.value = job.progress;
-    $("progress-percent").textContent = `${job.progress}%`;
+    fill.style.width = `${job.progress}%`;
+    track.setAttribute("aria-valuenow", job.progress);
+    percent.textContent = `${job.progress}%`;
   }
+  const end = job.finished_at || Date.now() / 1000;
+  $("progress-elapsed").textContent = job.started_at
+    ? `Elapsed ${formatElapsed(end - job.started_at)}` : "";
   $("summary").className = "run-summary " + job.status + (job.status === "running" ? " hidden" : "");
-  $("summary-title").textContent = job.status === "success" ? "Run complete" : "Run issue summary";
+  $("summary-title").textContent = job.status === "success" ? "Run complete" :
+    job.status === "partial" ? "Completed with issues" : "Run issue summary";
   $("summary-text").textContent = job.summary || "";
-  $("summary-issues").replaceChildren(...(job.issues || []).map((issue) => {
-    const li = document.createElement("li");
-    li.textContent = issue;
-    return li;
-  }));
+  renderChanges(job);
+  renderErrors(job);
   $("retry-status").classList.add("hidden");
   const tracking = job.jenkins;
   const trackingVisible = tracking && tracking.status !== "disabled";
@@ -154,17 +276,47 @@ function showJob(job) {
   link.classList.toggle("hidden", !tracking?.url);
   if (tracking?.url) link.href = tracking.url;
   else link.removeAttribute("href");
+  renderLive(job);
   const out = $("output");
-  out.classList.remove("hidden");
+  $("output-wrap").classList.remove("hidden");
   out.textContent = job.output.join("\n").replace(ANSI, "");
   out.scrollTop = out.scrollHeight;
+}
+
+function formatElapsed(seconds) {
+  const s = Math.max(0, Math.floor(seconds));
+  return s >= 60 ? `${Math.floor(s / 60)}m ${s % 60}s` : `${s}s`;
+}
+
+// Classifies a raw output line so the live feed can color it.
+function lineKind(text) {
+  if (/[✖✗]|\b(error|failed(?! 0\b)|exception|traceback)\b/i.test(text)) return "bad";
+  if (/[✔✓]|\b(success|granted|added|matched|found)\b/i.test(text)) return "ok";
+  if (/[•]|\bskipp?ed\b|\bwarning\b/i.test(text)) return "skip";
+  return "info";
+}
+
+function renderLive(job) {
+  const lines = job.output
+    .map((l) => l.replace(ANSI, "").trim())
+    .filter((l) => l && !/^[=\-_\s]+$/.test(l) && !l.startsWith("ASTERA_"));
+  $("live").classList.toggle("hidden", !lines.length);
+  $("live").classList.toggle("done", job.status !== "running");
+  const last = lines[lines.length - 1] || "";
+  $("live-now").textContent = job.status === "running" ? `Now: ${job.steps ? job.phase : last}` : "Finished";
+  $("live-feed").replaceChildren(...lines.slice(-12).reverse().map((text) => {
+    const li = document.createElement("li");
+    li.className = lineKind(text);
+    li.textContent = text;
+    return li;
+  }));
 }
 
 function showProblem(message) {
   $("summary").className = "run-summary failed";
   $("summary-title").textContent = "Unable to confirm run status";
   $("summary-text").textContent = message;
-  $("summary-issues").replaceChildren();
+  $("errors").classList.add("hidden");
   $("status").className = "badge failed";
   $("status").textContent = "Connection / request issue";
 }
@@ -190,23 +342,39 @@ async function poll(jobId, scriptId, version) {
 
 async function run() {
   const scriptId = current.id;
+  const workflow = current === onboarding;
+  if (workflow && !$("form").reportValidity()) return;
   const inputs = Object.fromEntries(new FormData($("form")).entries());
-  if (current.modifies && !confirm(`Run "${current.name}"? This can change data.`)) return;
+  if (workflow) {
+    if (inputs.source_user.toLowerCase() === inputs.target_user.toLowerCase()) {
+      $("form").elements.target_user.setCustomValidity("Choose a different target user.");
+      $("form").reportValidity();
+      return;
+    }
+    if (!confirm(`Add ${inputs.target_user} to missing groups from ${inputs.source_user} in Azure, then Atlassian?`)) return;
+    onboardingInputs = inputs;
+  } else if (current.modifies && !confirm(`Run "${current.name}"? This can change data.`)) return;
   const version = ++viewVersion;
   clearTimeout(pollTimer);
   $("run").disabled = true;
-  showJob({
-    status: "running", progress: null, phase: "Starting script",
+  const starting = {
+    status: "running", progress: workflow ? 0 : null, phase: workflow ? "Starting onboarding" : "Starting script",
     output: [], summary: null, issues: [],
-  });
+  };
+  if (workflow) lastJobs.set(scriptId, starting);
+  showJob(starting);
+  if (workflow) $("onboarding-steps").scrollIntoView({block: "start"});
   try {
-    const job = await request(`/api/scripts/${scriptId}/run`, {
+    const job = await request(workflow ? "/api/onboarding/run" : `/api/scripts/${scriptId}/run`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ inputs }),
+      body: JSON.stringify(workflow ? {...inputs, confirm: true} : {inputs}),
     });
     lastJobs.set(scriptId, job);
-    if (version !== viewVersion) return;
+    if (version !== viewVersion) {
+      if (workflow && current === onboarding && !$("modal").classList.contains("hidden")) openModal(onboarding);
+      return;
+    }
     showJob(job);
     $("run").disabled = job.status === "running";
     if (needsPolling(job)) {
@@ -215,13 +383,19 @@ async function run() {
       $("run").disabled = false;
     }
   } catch (error) {
-    if (version !== viewVersion) return;
+    if (workflow) lastJobs.delete(scriptId);
+    if (version !== viewVersion && !(workflow && current === onboarding)) return;
+    if (workflow) {
+      $("progress-section").classList.add("hidden");
+      for (const input of $("form").elements) input.readOnly = false;
+    }
     showProblem(`${error.message}. If the connection was interrupted, the run may have started; check before retrying.`);
     $("run").disabled = false;
   }
 }
 
 $("search").oninput = renderGrid;
+$("open-onboarding").onclick = () => openModal(onboarding);
 $("close").onclick = closeModal;
 $("run").onclick = run;
 $("retry-status").onclick = () => {

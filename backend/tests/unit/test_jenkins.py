@@ -82,8 +82,8 @@ def observer(tmp_path, monkeypatch):
     return module
 
 
-@pytest.mark.parametrize("status", ["success", "failed"])
-def test_observer_follows_existing_run_and_reports_result(observer, monkeypatch, status):
+@pytest.mark.parametrize("status", ["success", "partial", "failed"])
+def test_observer_follows_existing_run_and_reports_result(observer, monkeypatch, capsys, status):
     states = iter(["running", status])
     urls = []
 
@@ -102,6 +102,7 @@ def test_observer_follows_existing_run_and_reports_result(observer, monkeypatch,
                 "phase": "Copying groups", "summary": "Result summary",
                 "issues": ["Group update denied"] if state == "failed" else [],
                 "exit_code": 1 if state == "failed" else 0,
+                "group_failures": [{"service": "Azure", "group": "Team"}] if state == "partial" else [],
                 "output": ["Not copied into the report"],
             }).encode()
 
@@ -114,6 +115,8 @@ def test_observer_follows_existing_run_and_reports_result(observer, monkeypatch,
     assert len(urls) == 2
     assert all(url.endswith("/api/jobs/abcdef123456") for url in urls)
     assert observer.report_result() == (0 if status == "success" else 1)
+    if status == "partial":
+        assert "Group not mirrored (Azure): Team" in capsys.readouterr().out
     assert "output" not in json.loads(observer.REPORT.read_text())
 
 

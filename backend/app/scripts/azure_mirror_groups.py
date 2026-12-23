@@ -14,9 +14,9 @@ import pyfiglet
 import requests
 
 if __package__:
-    from .progress import report
+    from .progress import GROUP_UPDATE_FAILURES_EXIT_CODE, change, report
 else:
-    from progress import report
+    from progress import GROUP_UPDATE_FAILURES_EXIT_CODE, change, report
 
 init(autoreset=True)
 
@@ -172,10 +172,13 @@ def main():
             )
             if success:
                 copied += 1
+                change("Add to group", group["name"], "applied", f"Added {target_user}")
             else:
                 failed += 1
+                change("Add to group", group["name"], "failed", f"Could not add {target_user}")
         else:
             skipped += 1
+            change("Add to group", group["name"], "skipped", f"{target_user} is already a member")
             print(
                 f"{Fore.YELLOW}Target user is already in group: '{group['name']}'"
             )
@@ -186,7 +189,7 @@ def main():
     print(summary)
     report(99, "Group processing finished", summary)
     if failed:
-        sys.exit(1)
+        sys.exit(GROUP_UPDATE_FAILURES_EXIT_CODE if os.getenv("ASTERA_ONBOARDING") == "1" else 1)
 
 
 if __name__ == "__main__":

@@ -13,9 +13,9 @@ import pyfiglet
 from dotenv import load_dotenv
 
 if __package__:
-    from .progress import report
+    from .progress import change, report
 else:
-    from progress import report
+    from progress import change, report
 
 load_dotenv()
 init(autoreset=True)
@@ -70,7 +70,7 @@ def get_user_uuid(user_identifier, workspace, headers):
     all_members = []
 
     while url:
-        res = requests.get(url, headers=headers)
+        res = requests.get(url, headers=headers, timeout=30)
         if res.status_code == 200:
             data = res.json()
             for member in data.get("values", []):
@@ -99,7 +99,7 @@ def get_user_uuid(user_identifier, workspace, headers):
             break
 
     url = f"https://api.bitbucket.org/2.0/users/{user_identifier}"
-    res = requests.get(url, headers=headers)
+    res = requests.get(url, headers=headers, timeout=30)
     if res.status_code == 200:
         return res.json().get("uuid")
 
@@ -115,10 +115,11 @@ def get_workspace_repositories(workspace, headers):
     url = f"https://api.bitbucket.org/2.0/repositories/{workspace}"
 
     while url:
-        res = requests.get(url, headers=headers)
+        res = requests.get(url, headers=headers, timeout=30)
         if res.status_code == 200:
             data = res.json()
             repositories.extend(data.get("values", []))
+            print(f"  Loaded {len(repositories)} repositories so far...")
             url = data.get("next")
         else:
             print(f"{Fore.RED}Error fetching repositories for workspace '{workspace}': {res.status_code}")
@@ -126,25 +127,39 @@ def get_workspace_repositories(workspace, headers):
 
     return repositories
 
+EXCLUDED_REPO_PREFIXES = ("roadstar", "pliops", "chiron", "spider", "boxster")
+
+def is_excluded_repo(repo_name, repo_slug):
+    return any(
+        value.lower().startswith(EXCLUDED_REPO_PREFIXES)
+        for value in (repo_name or "", repo_slug or "")
+    )
+
+class RepoPermissionCheckError(Exception):
+    pass
+
 def get_explicit_permission(workspace, repo_slug, source_uuid, headers):
     # Keep curly braces intact in UUID as required by Bitbucket REST API
     url = f"https://api.bitbucket.org/2.0/repositories/{workspace}/{repo_slug}/permissions-config/users/{source_uuid}"
-    res = requests.get(url, headers=headers)
+    res = requests.get(url, headers=headers, timeout=30)
     
     if res.status_code == 200:
         perm = res.json().get("permission")
         # Only treat actual permission levels ('read', 'write', 'admin') as valid access
         if perm and str(perm).lower() in ["read", "write", "admin"]:
             return str(perm).lower()
-    elif res.status_code != 404:
-        print(f"Error checking permission on '{repo_slug}': HTTP {res.status_code} - {res.text}")
+    elif res.status_code == 401:
+        print(f"{Fore.RED}Error checking permission on '{repo_slug}': HTTP 401 - {res.text}")
         sys.exit(1)
+    elif res.status_code != 404:
+        # Per-repo failures (e.g. 403 "Repository currently not available") should not abort the whole scan
+        raise RepoPermissionCheckError(f"HTTP {res.status_code} - {res.text}")
     return None
 
 def grant_explicit_permission(workspace, repo_slug, target_uuid, permission, headers):
     url = f"https://api.bitbucket.org/2.0/repositories/{workspace}/{repo_slug}/permissions-config/users/{target_uuid}"
     payload = {"permission": permission}
-    res = requests.put(url, json=payload, headers=headers)
+    res = requests.put(url, json=payload, headers=headers, timeout=30)
 
     if res.status_code in [200, 201]:
         print(f"  {Fore.GREEN}✔ Granted '{permission}' permission on '{repo_slug}'")
@@ -181,13 +196,27 @@ def main():
     print(f"{Fore.CYAN}Found {len(repos)} total repositories. Scanning for EXPLICIT direct permissions...\n")
 
     pending_mirrors = []
+    failed_scans = []
+    excluded_count = 0
     report(20, "Scanning explicit repository permissions")
 
     for idx, repo in enumerate(repos, 1):
         repo_name = repo.get("name", repo["slug"])
         repo_slug = repo["slug"]
 
-        permission = get_explicit_permission(workspace, repo_slug, source_uuid, headers)
+        if is_excluded_repo(repo_name, repo_slug):
+            print(f"[{idx}/{len(repos)}] {Fore.LIGHTBLACK_EX}• Skipped (Excluded by name prefix){Style.RESET_ALL}: {repo_name}")
+            excluded_count += 1
+            report(20 + int(40 * idx / len(repos)), f"Scanned {idx} of {len(repos)} repositories")
+            continue
+
+        try:
+            permission = get_explicit_permission(workspace, repo_slug, source_uuid, headers)
+        except RepoPermissionCheckError as e:
+            print(f"[{idx}/{len(repos)}] {Fore.YELLOW}⚠ Could not check permission, skipping:{Style.RESET_ALL} {repo_name} ({e})")
+            failed_scans.append({"slug": repo_slug, "name": repo_name, "error": str(e)})
+            report(20 + int(40 * idx / len(repos)), f"Scanned {idx} of {len(repos)} repositories")
+            continue
 
         if permission:
             print(f"[{idx}/{len(repos)}] {Fore.GREEN}✔ Explicit Access Found:{Style.RESET_ALL} {repo_name} ({permission.upper()})")
@@ -203,7 +232,13 @@ def main():
     print(Fore.YELLOW + Style.BRIGHT + "               SCAN COMPLETE & REPOSITORY MIRROR SUMMARY")
     print(Fore.CYAN + "=" * 70)
     print(f" Total Repositories Scanned : {Fore.WHITE}{len(repos)}{Style.RESET_ALL}")
+    print(f" Excluded by Name Prefix    : {Fore.LIGHTBLACK_EX}{excluded_count}{Style.RESET_ALL}")
     print(f" Explicit Permissions Found : {Fore.GREEN}{len(pending_mirrors)}{Style.RESET_ALL}")
+    if failed_scans:
+        print(f" Repositories Not Checked   : {Fore.YELLOW}{len(failed_scans)}{Style.RESET_ALL}")
+        for item in failed_scans:
+            print(f"   • {item['name']} ({item['slug']}): {item['error']}")
+            change("Check repository permission", item["name"], "failed", item["error"])
     print(Fore.CYAN + "-" * 70)
 
     if not pending_mirrors:
@@ -221,6 +256,9 @@ def main():
     confirm = input(f"{Fore.CYAN}{Style.BRIGHT}Do you want to apply these permission changes to target user '{target_user}'? (y/N): {Style.RESET_ALL}").strip().lower()
 
     if confirm != 'y':
+        for item in pending_mirrors:
+            change("Grant repository permission", item["name"], "preview",
+                   f"Would grant {item['permission']} to {target_user}")
         print(f"\n{Fore.YELLOW}Operation canceled. No permission changes were made.")
         report(99, "Preview finished",
                f"Scanned {len(repos)} repositories; found {len(pending_mirrors)} explicit permissions. "
@@ -236,6 +274,11 @@ def main():
         success = grant_explicit_permission(workspace, item['slug'], target_uuid, item['permission'], headers)
         if success:
             successful_mirrors.append(item)
+            change("Grant repository permission", item["name"], "applied",
+                   f"Granted {item['permission']} to {target_user}")
+        else:
+            change("Grant repository permission", item["name"], "failed",
+                   f"Could not grant {item['permission']} to {target_user}")
         report(60 + int(39 * index / len(pending_mirrors)),
                f"Processed {index} of {len(pending_mirrors)} permission updates")
 

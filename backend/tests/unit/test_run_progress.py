@@ -33,6 +33,19 @@ def test_reader_reports_work_and_completion(exit_code):
         assert "HTTP 403" in job["issues"][0]
 
 
+def test_reader_collects_changes_and_rejects_invalid():
+    good = {"action": "Add to group", "target": "alice", "status": "applied", "detail": "ok"}
+    bad = {"action": "x", "target": "y", "status": "bogus"}
+    output = "ASTERA_CHANGE:" + json.dumps(good) + "\nASTERA_CHANGE:" + json.dumps(bad) + "\n"
+    job = {"output": [], "issues": [], "changes": [], "progress": None, "summary": None}
+    proc = SimpleNamespace(stdout=io.StringIO(output), wait=lambda: 0)
+
+    runner._reader(job, proc)
+
+    assert [c["target"] for c in job["changes"]] == ["alice"]
+    assert job["issues"]
+
+
 def test_start_failure_has_summary(monkeypatch):
     def fail(*args, **kwargs):
         raise FileNotFoundError("pwsh is not installed")
@@ -45,9 +58,10 @@ def test_start_failure_has_summary(monkeypatch):
     assert job["issues"]
 
 
-@pytest.mark.parametrize("success", [True, False])
-def test_azure_partial_failure_is_not_success(monkeypatch, capsys, success):
+@pytest.mark.parametrize("success,onboarding,exit_code", [(True, False, 0), (False, False, 1), (False, True, 2)])
+def test_azure_partial_failure_is_not_success(monkeypatch, capsys, success, onboarding, exit_code):
     monkeypatch.setenv("ASTERA_PROGRESS", "1")
+    monkeypatch.setenv("ASTERA_ONBOARDING", "1" if onboarding else "0")
     monkeypatch.setenv("AZURE_SOURCE_USER", "source")
     monkeypatch.setenv("AZURE_TARGET_USER", "target")
     monkeypatch.setattr(azure, "get_graph_token", lambda: "test")
@@ -62,7 +76,7 @@ def test_azure_partial_failure_is_not_success(monkeypatch, capsys, success):
     else:
         with pytest.raises(SystemExit) as exc:
             azure.main()
-        assert exc.value.code == 1
+        assert exc.value.code == exit_code
     events = [json.loads(line.split(":", 1)[1]) for line in capsys.readouterr().out.splitlines()
               if line.startswith("ASTERA_PROGRESS:")]
     assert any(event["progress"] == 74 for event in events)

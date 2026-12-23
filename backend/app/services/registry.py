@@ -15,7 +15,6 @@ SCRIPTS = [
         "runner": "python",
         "modifies": True,
         "inputs": [
-            {"key": "BITBUCKET_WORKSPACE", "label": "Workspace slug", "target": "env"},
             {"key": "source_user", "label": "Source user (username, email or UUID)", "target": "stdin"},
             {"key": "target_user", "label": "Target user (username, email or UUID)", "target": "stdin"},
             {"key": "confirm", "label": "Apply changes after preview?", "target": "stdin",
@@ -49,6 +48,21 @@ SCRIPTS = [
             {"key": "JIRA_DOMAIN", "label": "Jira domain (company.atlassian.net)", "target": "env"},
             {"key": "source_group", "label": "Source Bitbucket group", "target": "stdin"},
             {"key": "target_group", "label": "Target Jira group", "target": "stdin"},
+        ],
+    },
+    {
+        "id": "atlassian_mirror_user_groups",
+        "name": "Atlassian Mirror User Groups",
+        "category": "Atlassian",
+        "purpose": "Copy group memberships between existing users in an Atlassian Administration directory.",
+        "file": "atlassian_mirror_user_groups.py",
+        "runner": "python",
+        "modifies": True,
+        "inputs": [
+            {"key": "source_user", "label": "Source Atlassian email or account ID", "target": "stdin"},
+            {"key": "target_user", "label": "Target Atlassian email or account ID", "target": "stdin"},
+            {"key": "confirm", "label": "Add missing groups after preview?", "target": "stdin",
+             "type": "select", "options": ["n", "y"], "default": "n"},
         ],
     },
     {

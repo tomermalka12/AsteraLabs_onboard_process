@@ -17,17 +17,25 @@
   </header>
 
   <main>
+    <section class="onboarding-banner">
+      <div>
+        <h2>Automatic onboarding</h2>
+        <p>Copy group memberships in Azure, then Atlassian, with one pair of email addresses.</p>
+      </div>
+      <button id="open-onboarding" class="btn primary" aria-haspopup="dialog">Open onboarding</button>
+    </section>
     <div id="filters" class="filters"></div>
     <section id="grid" class="grid"></section>
   </main>
 
   <div id="modal" class="modal hidden">
-    <div class="panel">
+    <div class="panel" role="dialog" aria-modal="true" aria-labelledby="m-title">
       <button id="close" class="close" aria-label="Close">&times;</button>
       <h2 id="m-title"></h2>
       <p id="m-purpose" class="muted"></p>
       <div id="m-warning" class="warning hidden">This script can modify users, groups or permissions.</div>
       <form id="form"></form>
+      <ol id="onboarding-steps" class="onboarding-steps hidden" aria-label="Onboarding steps" aria-live="polite"></ol>
       <div class="actions">
         <button id="run" class="btn primary">Run script</button>
         <button id="retry-status" class="btn hidden">Refresh run status</button>
@@ -36,21 +44,46 @@
       <section id="progress-section" class="run-progress hidden" aria-live="polite">
         <div class="progress-label">
           <span id="progress-phase">Starting script</span>
-          <span id="progress-percent"></span>
+          <span id="progress-percent" class="progress-percent"></span>
         </div>
-        <progress id="progress-bar" max="100" aria-label="Script progress"></progress>
+        <div id="progress-track" class="progress-track" role="progressbar" aria-label="Overall progress" aria-valuemin="0" aria-valuemax="100">
+          <div id="progress-fill" class="progress-fill"></div>
+        </div>
+        <div class="progress-meta"><span id="progress-elapsed"></span></div>
+      </section>
+      <section id="live" class="live hidden" aria-live="polite">
+        <div class="live-head">
+          <span class="live-dot"></span><h3>Live activity</h3>
+        </div>
+        <div id="live-now" class="live-now"></div>
+        <ul id="live-feed" class="live-feed"></ul>
       </section>
       <section id="summary" class="run-summary hidden" aria-live="polite">
         <h3 id="summary-title"></h3>
         <p id="summary-text"></p>
-        <ul id="summary-issues"></ul>
+      </section>
+      <section id="group-failures" class="run-summary partial hidden" aria-live="polite">
+        <h3>Groups not mirrored</h3>
+        <ul id="group-failures-list"></ul>
+      </section>
+      <section id="changes" class="run-summary hidden" aria-live="polite">
+        <h3>Changes</h3>
+        <p id="changes-counts" class="muted"></p>
+        <ul id="changes-list" class="changes-list"></ul>
+      </section>
+      <section id="errors" class="run-summary failed hidden" aria-live="polite">
+        <h3>Errors</h3>
+        <ul id="errors-list"></ul>
       </section>
       <section id="jenkins-tracking" class="run-summary hidden" aria-live="polite">
         <h3>Jenkins pipeline</h3>
         <p id="jenkins-message"></p>
         <a id="jenkins-link" class="hidden" target="_blank" rel="noopener noreferrer">Open Jenkins dashboard</a>
       </section>
-      <pre id="output" class="output hidden"></pre>
+      <details id="output-wrap" class="output-wrap hidden">
+        <summary>Full output</summary>
+        <pre id="output" class="output"></pre>
+      </details>
     </div>
   </div>
 

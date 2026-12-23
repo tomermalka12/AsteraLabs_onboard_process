@@ -13,6 +13,11 @@ from colorama import Fore, Style, init
 import pyfiglet
 from dotenv import load_dotenv
 
+if __package__:
+    from .progress import change, report
+else:
+    from progress import change, report
+
 
 def visual_start_script():
     init(autoreset=True)
@@ -88,6 +93,7 @@ def extract_user_info(item):
 
 
 def main():
+    report(0, "Reading inputs")
     load_dotenv()
     visual_start_script()
     
@@ -110,6 +116,7 @@ def main():
     # 1. Fetch users from Bitbucket source group
     source_group_url = f"https://api.bitbucket.org/1.0/groups/{workspace}/{source_slug}/members"
     print(f"\n{Fore.CYAN}Fetching members from Bitbucket group '{source_group}'...")
+    report(10, "Fetching Bitbucket group members")
     
     response = requests.get(source_group_url, headers=bb_headers)
     if response.status_code != 200:
@@ -126,11 +133,13 @@ def main():
 
     if not source_users:
         print(f"{Fore.YELLOW}No users found in source group '{source_group}'.")
+        report(99, "Nothing to copy", "Source group has no users. No changes were made.")
         sys.exit(0)
 
     # 2. Fetch existing members in target Jira group
     target_group_url = f"https://{jira_domain}/rest/api/3/group/member"
     print(f"{Fore.CYAN}Fetching existing members from Jira target group '{target_group}'...")
+    report(30, "Fetching Jira group members")
     
     target_response = requests.get(target_group_url, auth=jira_auth, headers=jira_headers, params={"groupname": target_group})
     
@@ -153,17 +162,25 @@ def main():
     # 3. Add source users to Jira target group
     print(f"\n{Fore.CYAN}Starting user migration to Jira...{Style.RESET_ALL}")
     add_user_url = f"https://{jira_domain}/rest/api/3/group/user"
+    added = skipped = failed = 0
+    report(40, "Adding users to Jira group")
 
-    for item in source_users:
+    for index, item in enumerate(source_users, 1):
         user_id, display_name = extract_user_info(item)
 
         if not user_id:
             print(f"{Fore.YELLOW}Skipping unrecognized user entry: {item}")
+            skipped += 1
+            change("Add to Jira group", str(item), "skipped", "Unrecognized user entry")
             continue
 
         # Check if user is already in target group
         if str(user_id).lower() in existing_target_ids:
             print(f"{Fore.YELLOW}The user '{display_name}' ({user_id}) is already part of '{target_group}' -- skips")
+            skipped += 1
+            change("Add to Jira group", display_name, "skipped", f"Already a member of {target_group}")
+            report(40 + int(59 * index / len(source_users)),
+                   f"Processed {index} of {len(source_users)} users")
             continue
 
         # Add user to Jira target group using accountId
@@ -177,10 +194,25 @@ def main():
 
         if add_response.status_code in (200, 201, 204):
             print(f"{Fore.GREEN}Successfully added '{display_name}' ({user_id}) to '{target_group}'.")
+            added += 1
+            change("Add to Jira group", display_name, "applied", f"Added to {target_group}")
         elif add_response.status_code == 400 and "already a member" in add_response.text.lower():
             print(f"{Fore.YELLOW}The user '{display_name}' ({user_id}) is already part of '{target_group}' -- skips")
+            skipped += 1
+            change("Add to Jira group", display_name, "skipped", f"Already a member of {target_group}")
         else:
             print(f"{Fore.RED}Failed to add '{display_name}' ({add_response.status_code}): {add_response.text}")
+            failed += 1
+            change("Add to Jira group", display_name, "failed",
+                   f"HTTP {add_response.status_code} adding to {target_group}")
+        report(40 + int(59 * index / len(source_users)),
+               f"Processed {index} of {len(source_users)} users")
+
+    summary = f"Added {added} users; skipped {skipped}; failed {failed}."
+    print(summary)
+    report(99, "User processing finished", summary)
+    if failed:
+        sys.exit(1)
 
 
 if __name__ == "__main__":

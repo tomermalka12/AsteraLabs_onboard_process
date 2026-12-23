@@ -12,6 +12,11 @@ from azure.identity import DefaultAzureCredential
 import requests
 from colorama import Fore, Style, init
 
+if __package__:
+    from .progress import change, report
+else:
+    from progress import change, report
+
 # Initialize colorama for cross-platform colored terminal output
 init(autoreset=True)
 
@@ -92,6 +97,7 @@ def get_group_id_interactively(headers):
 
 
 def process_bulk_addition():
+    report(0, "Starting")
     print_header("Bulk Add Users to Distribution Group")
 
     # 1. Validate CSV file existence
@@ -100,6 +106,7 @@ def process_bulk_addition():
         sys.exit(1)
 
     # 2. Acquire Token via DefaultAzureCredential
+    report(5, "Authenticating with Azure")
     token = get_graph_token()
     headers = {
         "Authorization": f"Bearer {token}",
@@ -107,9 +114,11 @@ def process_bulk_addition():
     }
 
     # 3. Get Distribution Group Email interactively
+    report(15, "Resolving distribution group")
     group_id, group_email = get_group_id_interactively(headers)
 
     # 4. Load CSV content
+    report(25, "Reading CSV file")
     print_info(f"Reading CSV file from: {CSV_FILE_PATH}...")
     try:
         with open(CSV_FILE_PATH, mode="r", encoding="utf-8-sig") as f:
@@ -122,6 +131,7 @@ def process_bulk_addition():
 
     if total_users == 0:
         print_warning("The CSV file is empty. No users to add.")
+        report(99, "Nothing to add", "The CSV file is empty. No changes were made.")
         return
 
     added_count = 0
@@ -137,10 +147,12 @@ def process_bulk_addition():
             or row.get("mail")
         )
         progress = f"[{idx}/{total_users}]"
+        report(30 + int(69 * idx / total_users), f"Processed {idx} of {total_users} users")
 
         if not user_email:
             print_warning(f"{progress} Row {idx}: No valid email header found in CSV. Skipping...")
             skipped_count += 1
+            change("Add to group", f"CSV row {idx}", "skipped", "No email column found")
             continue
 
         user_email = user_email.strip()
@@ -152,6 +164,7 @@ def process_bulk_addition():
         if user_res.status_code != 200:
             print_error(f"{progress} User '{user_email}' does not exist in Entra ID.")
             failed_count += 1
+            change("Add to group", user_email, "failed", "User does not exist in Entra ID")
             continue
 
         user_id = user_res.json().get("id")
@@ -167,12 +180,15 @@ def process_bulk_addition():
         if add_res.status_code in [200, 204]:
             print_success(f"{progress} Successfully added {user_email} to group!")
             added_count += 1
+            change("Add to group", user_email, "applied", f"Added to {group_email}")
         elif add_res.status_code == 400 and "already exist" in add_res.text.lower():
             print_warning(f"{progress} {user_email} is already a member of this group.")
             skipped_count += 1
+            change("Add to group", user_email, "skipped", f"Already a member of {group_email}")
         else:
             print_error(f"{progress} Failed to add {user_email}: {add_res.status_code} - {add_res.text}")
             failed_count += 1
+            change("Add to group", user_email, "failed", f"HTTP {add_res.status_code} adding to {group_email}")
 
     # 5. Process Summary
     print_header("Execution Summary")
@@ -182,6 +198,10 @@ def process_bulk_addition():
     print(f"  • {Fore.YELLOW}Skipped / Already Exists:{Style.RESET_ALL} {skipped_count}")
     print(f"  • {Fore.RED}Failed:{Style.RESET_ALL} {failed_count}")
     print(f"  • {Fore.CYAN}Total Processed:{Style.RESET_ALL} {total_users}\n")
+    report(99, "Group processing finished",
+           f"Added {added_count} users; skipped {skipped_count}; failed {failed_count}.")
+    if failed_count:
+        sys.exit(1)
 
 
 if __name__ == "__main__":

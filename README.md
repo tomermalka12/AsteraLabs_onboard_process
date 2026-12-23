@@ -21,6 +21,47 @@ python -m pytest
 
 CI runs from the `Jenkinsfile` (Setup, Lint, Test stages).
 
+### Automatic onboarding
+
+Choose **Open onboarding** above the script list. Enter two different work
+emails, each valid as both an Azure sign-in name and an Atlassian email.
+**Start onboarding** asks for one confirmation to apply both steps, not a preview:
+
+1. **Azure Mirror User Groups** uses `DefaultAzureCredential` and Microsoft
+   Graph to add missing, non-dynamic group memberships.
+2. **Atlassian Mirror User Groups** runs after Azure finishes processing its
+   groups, even if some additions fail. An Azure sign-in, lookup, or other
+   interruption still stops onboarding. Configure the Atlassian organization
+   directory below before starting; the step looks up both users by exact email.
+
+The steps run on the server. Close and reopen the onboarding window on the
+same page to resume watching. Each step accounts for half the progress bar.
+Review the step summaries, live activity, changes and errors. **Groups not
+mirrored** lists failed additions by service. If Atlassian succeeds after
+Azure group failures, onboarding shows **Completed with issues** at 100%;
+no earlier additions are undone. If the users have different Azure and Atlassian
+emails, run the two scripts separately with the appropriate identifiers.
+
+### Atlassian Administration group mirroring
+
+**Atlassian Mirror User Groups** uses the organization directory shown in
+**Atlassian Administration → Users → Groups**, not Jira's site API. Both users
+must already exist in the configured directory. The standalone script accepts
+exact email addresses or Atlassian account IDs and previews the missing groups
+before applying changes. It never invites users or removes memberships.
+
+Set `ATLASSIAN_ORG_ID`, `ATLASSIAN_DIRECTORY_ID` and `ATLASSIAN_ADMIN_API_KEY` in
+the root `.env`. Create the organization key under **Atlassian Administration →
+Settings → API keys**. Use the same organization ID and the directory ID from
+the [Get directories API](https://developer.atlassian.com/cloud/admin/organization/rest/api-group-directory/).
+The key needs permission to read users and groups and add group members. Keep
+it private. The `JIRA_*` settings still apply to **Bitbucket to Jira Group Copy**,
+not this script.
+
+Groups managed by an external identity provider are listed as not mirrored if
+the target is missing from them. Update those memberships in the identity
+provider (for example, Microsoft Entra ID) and let them sync to Atlassian.
+
 ## Jenkins observer builds for app runs
 
 The app remains the script executor. Jenkins only observes an existing run:
@@ -95,18 +136,40 @@ Do not expose the unauthenticated app publicly to solve connectivity issues.
 
 ## Run progress and summaries
 
-Each script run shows its status, output, and a final summary. Azure group
-mirroring and Bitbucket permission mirroring report phase-based percentages
-using completed group/repository counts, not elapsed time. The bar reaches
-100% only after the process exits successfully. A failed run keeps its last
-reported percentage and shows error details, including partial update failures.
-Bitbucket preview runs explicitly report that no changes were made.
+Each script run shows its status, a progress bar with percentage, output, a
+final summary, a **Changes** list and an **Errors** section. Percentages are
+phase-based (completed items, not elapsed time). The bar reaches 100% only after
+the process exits successfully; a failed run keeps its last reported percentage.
+A run is failed if the script exits non-zero or reports an error.
 
-Other scripts show an indeterminate loading bar until they exit because they
-do not report measurable progress. Their result is based on their exit code;
-review the output as well. If a status request fails, use **Refresh run status**
+Scripts report to the UI by printing lines to stdout when `ASTERA_PROGRESS=1`:
+`ASTERA_PROGRESS:{"progress":40,"phase":"...","summary":null}` and
+`ASTERA_CHANGE:{"action":"...","target":"...","status":"applied|preview|skipped|failed|info","detail":"..."}`.
+Python scripts use `report()` and `change()` from `scripts/progress.py`.
+Scripts that print nothing show an indeterminate bar. Review the output as well. If a status request fails, use **Refresh run status**
 rather than starting the script again. Closing and reopening a script within
 the same page resumes its latest run; job history is not persisted on restart.
+
+## Run on macOS
+
+From the project root, prepare the Python environment once:
+
+```bash
+python3 -m venv .venv
+.venv/bin/python -m pip install -r backend/requirements.txt
+```
+
+Start the app whenever you need it:
+
+```bash
+bash deploy/macos/run.sh
+```
+
+Then open **http://localhost:8000**. Keep the terminal open while using the app;
+press Ctrl+C to stop the server. It listens only on your Mac, not on the
+network. The app's Python scripts work natively. The PowerShell actions require
+PowerShell (`pwsh`) to be installed; the VNC diagnostics script is intended for
+Linux hosts.
 
 ## Bookmark and automatic startup (Windows + WSL)
 

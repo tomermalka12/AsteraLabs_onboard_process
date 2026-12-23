@@ -8,7 +8,8 @@ import time
 import uuid
 from pathlib import Path
 
-from app.services import jenkins
+from app.scripts.progress import GROUP_UPDATE_FAILURES_EXIT_CODE
+from app.services import jenkins, registry
 
 SCRIPTS_DIR = Path(__file__).resolve().parent.parent / "scripts"
 JOBS = {}
@@ -16,6 +17,9 @@ MAX_JOBS = 100
 ANSI = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
 ERROR_LINE = re.compile(r"\b(error|failed|exception|denied|cannot|not found)\b", re.IGNORECASE)
 PROGRESS_PREFIX = "ASTERA_PROGRESS:"
+CHANGE_PREFIX = "ASTERA_CHANGE:"
+CHANGE_STATUSES = ("applied", "preview", "skipped", "failed", "info")
+MAX_CHANGES = 1000
 
 
 def _command(script):
@@ -28,10 +32,32 @@ def _command(script):
     return ["bash", path]
 
 
+def _add_change(job, text):
+    try:
+        event = json.loads(text)
+        if (not isinstance(event, dict)
+                or event.get("status") not in CHANGE_STATUSES
+                or not isinstance(event.get("action"), str)
+                or not isinstance(event.get("target"), str)
+                or (event.get("detail") is not None and not isinstance(event["detail"], str))):
+            raise ValueError("Invalid change fields")
+    except ValueError as exc:
+        message = f"Invalid script change update: {exc}"
+        job["issues"].append(message)
+        job["output"].append(message)
+        return
+    if job.get("onboarding") and event["status"] == "failed":
+        job["group_failures"].append({"group": event["target"], "detail": event.get("detail")})
+    if len(job["changes"]) < MAX_CHANGES:
+        job["changes"].append({k: event.get(k) for k in ("action", "target", "status", "detail")})
+
+
 def _reader(job, proc):
     for line in proc.stdout:
         line = ANSI.sub("", line.rstrip("\n"))
-        if line.startswith(PROGRESS_PREFIX):
+        if line.startswith(CHANGE_PREFIX):
+            _add_change(job, line[len(CHANGE_PREFIX):])
+        elif line.startswith(PROGRESS_PREFIX):
             try:
                 event = json.loads(line[len(PROGRESS_PREFIX):])
                 if (not isinstance(event, dict)
@@ -52,10 +78,16 @@ def _reader(job, proc):
         else:
             job["output"].append(line)
     job["exit_code"] = proc.wait()
-    failed = job["exit_code"] != 0 or bool(job["issues"])
-    if failed:
+    group_failures = job.get("group_failures")
+    partial = (job.get("onboarding") and job["script_id"] == "azure_mirror_groups"
+               and job["exit_code"] == GROUP_UPDATE_FAILURES_EXIT_CODE and group_failures and not job["issues"])
+    failed = job["exit_code"] != 0 or bool(job["issues"]) or bool(group_failures)
+    if partial:
+        job["progress"] = 100
+        job["phase"] = "Completed with group failures"
+    elif failed:
         errors = [line for line in job["output"] if ERROR_LINE.search(line)]
-        job["issues"].extend(errors[-5:] or job["output"][-5:])
+        job["issues"].extend(errors[-20:] or job["output"][-5:])
         job["summary"] = job["summary"] or f"Script failed with exit code {job['exit_code']}."
         job["phase"] = "Run failed"
     else:
@@ -63,26 +95,13 @@ def _reader(job, proc):
         job["phase"] = "Run complete"
         job["summary"] = job["summary"] or "Script finished with exit code 0. Review the output for details."
     job["finished_at"] = time.time()
-    job["status"] = "failed" if failed else "success"
+    job["status"] = "partial" if partial else "failed" if failed else "success"
 
 
-def start_job(script, values):
-    env = os.environ.copy()
-    env["PYTHONUNBUFFERED"] = "1"
-    env["NO_COLOR"] = "1"
-    env["ASTERA_PROGRESS"] = "1"
-    stdin_lines = []
-    for field in script["inputs"]:
-        value = str(values.get(field["key"], field.get("default", ""))).strip()
-        if field["target"] == "env":
-            env[field["key"]] = value
-        else:
-            stdin_lines.append(value)
-
-    job_id = uuid.uuid4().hex[:12]
-    job = {
-        "id": job_id,
-        "script_id": script["id"],
+def _new_job(script_id):
+    return {
+        "id": uuid.uuid4().hex[:12],
+        "script_id": script_id,
         "status": "running",
         "output": [],
         "exit_code": None,
@@ -92,7 +111,28 @@ def start_job(script, values):
         "phase": "Starting script",
         "summary": None,
         "issues": [],
+        "changes": [],
     }
+
+
+def _launch(job, script, values):
+    env = os.environ.copy()
+    env["PYTHONUNBUFFERED"] = "1"
+    env["NO_COLOR"] = "1"
+    env["ASTERA_PROGRESS"] = "1"
+    if job.get("onboarding"):
+        # Azure otherwise prefers inherited user IDs over the submitted pair.
+        env.pop("AZURE_SOURCE_USER", None)
+        env.pop("AZURE_TARGET_USER", None)
+        env["ASTERA_ONBOARDING"] = "1"
+    stdin_lines = []
+    for field in script["inputs"]:
+        value = str(values.get(field["key"], field.get("default", ""))).strip()
+        if field["target"] == "env":
+            env[field["key"]] = value
+        else:
+            stdin_lines.append(value)
+
     try:
         proc = subprocess.Popen(
             _command(script),
@@ -105,26 +145,96 @@ def start_job(script, values):
             env=env,
             cwd=str(SCRIPTS_DIR),
         )
-    except OSError as exc:
+    except (OSError, ValueError) as exc:
         message = f"Cannot start script: {exc}"
         job.update(status="failed", output=[message], issues=[message],
                    summary=message, phase="Could not start", exit_code=-1,
                    finished_at=time.time())
-        _store(job)
-        jenkins.notify(job)
-        return job
+        return None
 
     try:
         proc.stdin.write("\n".join(stdin_lines) + "\n")
         proc.stdin.close()
-    except BrokenPipeError:
-        message = "Script exited before accepting its inputs."
+    except OSError as exc:
+        message = f"Script could not receive its inputs: {exc}"
         job["issues"].append(message)
         job["output"].append(message)
+    return proc
+
+
+def start_job(script, values):
+    job = _new_job(script["id"])
+    proc = _launch(job, script, values)
     _store(job)
-    threading.Thread(target=_reader, args=(job, proc), daemon=True).start()
+    if proc is not None:
+        threading.Thread(target=_reader, args=(job, proc), daemon=True).start()
     jenkins.notify(job)
     return job
+
+
+def start_onboarding(source_user, target_user):
+    job = _new_job("onboarding")
+    job["steps"] = []
+    for script_id in ("azure_mirror_groups", "atlassian_mirror_user_groups"):
+        script = registry.get_script(script_id)
+        step = _new_job(script_id)
+        step.update(onboarding=True, group_failures=[], name=script["name"], service=script["category"],
+                    status="pending", phase="Waiting", progress=0)
+        job["steps"].append(step)
+    values = {"source_user": source_user, "target_user": target_user, "confirm": "y"}
+    _store(job)
+    threading.Thread(target=_run_onboarding, args=(job, values), daemon=True).start()
+    jenkins.notify(job)
+    return job
+
+
+def _run_onboarding(job, values):
+    for index, step in enumerate(job["steps"]):
+        step.update(status="running", phase="Starting script", started_at=time.time())
+        proc = _launch(step, registry.get_script(step["script_id"]), values)
+        if proc is not None:
+            _reader(step, proc)
+        if step["status"] == "failed":
+            for remaining in job["steps"][index + 1:]:
+                remaining.update(status="skipped", phase="Not run")
+            reason = f" Reason: {step['issues'][-1]}" if step["issues"] else ""
+            job.update(status="failed", exit_code=step["exit_code"], finished_at=time.time(),
+                       summary=f"{step['service']} failed.{reason} Any memberships already added remain in place.")
+            return
+    if job["steps"][0]["status"] == "partial":
+        job.update(status="partial", exit_code=GROUP_UPDATE_FAILURES_EXIT_CODE, finished_at=time.time(),
+                   summary="Atlassian completed. Review Groups not mirrored for the Azure additions that failed.")
+    else:
+        job.update(status="success", exit_code=0, finished_at=time.time(),
+                   summary="Azure and Atlassian group mirroring completed.")
+
+
+def onboarding_snapshot(job):
+    # Read the overall status first so the final poll always includes the last step's output.
+    job = job.copy()
+    steps = job["steps"]
+    active = next((s for s in steps if s["status"] not in ("success", "partial")), steps[-1])
+    phase = f"{active['service']}: {active['phase']}"
+    output, changes, issues = [], [], []
+    for step in steps:
+        service = step["service"]
+        if step["status"] not in ("pending", "skipped"):
+            output.append(f"--- {step['name']} ---")
+            output.extend(step["output"])
+        changes.extend({**c, "action": f"{service}: {c['action']}"} for c in step["changes"])
+        issues.extend(f"{service}: {message}" for message in step["issues"])
+    return {
+        **job,
+        "progress": 100 if job["status"] in ("success", "partial") else min(
+            99, sum(s["progress"] for s in steps) // len(steps)),
+        "phase": {"success": "Onboarding complete", "partial": "Onboarding completed with issues"}.get(
+            job["status"], phase),
+        "steps": [{k: s[k] for k in ("name", "status", "phase", "progress", "summary")} for s in steps],
+        "output": output, "changes": changes, "issues": issues,
+        "group_failures": [
+            {"service": step["service"], **failure} for step in steps for failure in step["group_failures"]
+        ],
+    }
 
 
 def _store(job):
