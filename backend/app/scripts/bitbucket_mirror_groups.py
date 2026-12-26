@@ -5,16 +5,20 @@
 # version: 2.6.0
 ###### End Safe Header ########
 
+import math
 import os
 import sys
+import time
 import requests
 from colorama import Fore, Style, init
 import pyfiglet
 from dotenv import load_dotenv
 
 if __package__:
+    from .atlassian_mirror_user_groups import JIRA_KEYS, DirectoryError, JiraSite, configured
     from .progress import change, report
 else:
+    from atlassian_mirror_user_groups import JIRA_KEYS, DirectoryError, JiraSite, configured
     from progress import change, report
 
 load_dotenv()
@@ -110,6 +114,47 @@ def get_user_uuid(user_identifier, workspace, headers):
             print(f"  • Name: {Fore.WHITE}{m['name']}{Style.RESET_ALL} | Handle/Nickname: {Fore.CYAN}{m['nickname']}{Style.RESET_ALL}")
     sys.exit(1)
 
+def workspace_member_uuid(account_id, workspace, headers):
+    """Return the Bitbucket UUID if the Atlassian account has joined the workspace, otherwise None."""
+    res = requests.get(f"https://api.bitbucket.org/2.0/users/{account_id}", headers=headers, timeout=30)
+    if res.status_code == 404:
+        return None
+    if res.status_code != 200:
+        raise DirectoryError(f"Bitbucket user lookup failed: HTTP {res.status_code}")
+    uuid = res.json().get("uuid")
+    res = requests.get(f"https://api.bitbucket.org/2.0/workspaces/{workspace}/members/{uuid}",
+                       headers=headers, timeout=30)
+    if res.status_code == 404:
+        return None
+    if res.status_code != 200:
+        raise DirectoryError(f"Bitbucket workspace membership check failed: HTTP {res.status_code}")
+    return uuid
+
+
+def resolve_onboarding_user(email, workspace, headers, wait_seconds=0, poll_seconds=60):
+    """Exact lookup by email; optionally wait for a pending invitation to be accepted."""
+    jira = configured(JIRA_KEYS)
+    if not all(jira):
+        raise DirectoryError(f"Set {', '.join(JIRA_KEYS)} in the project .env file to look up users by email.")
+    account_id = JiraSite(*jira).resolve_user(email)
+    deadline = time.monotonic() + wait_seconds
+    while True:
+        uuid = workspace_member_uuid(account_id, workspace, headers)
+        if uuid:
+            print(f"  {Fore.GREEN}✔ {email} is a member of workspace '{workspace}' ({uuid})")
+            return uuid
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise DirectoryError(
+                f"{email} has not joined Bitbucket workspace '{workspace}'"
+                + (f" after waiting {wait_seconds // 60} minutes" if wait_seconds else "")
+                + ". Invite them, wait for them to accept, then run Bitbucket Mirror Repo Permissions."
+            )
+        report(5, f"Waiting for {email} to accept the Bitbucket invitation ({math.ceil(remaining / 60)} min left)")
+        print(f"{email} has not joined workspace '{workspace}' yet. Checking again in {poll_seconds}s...", flush=True)
+        time.sleep(min(poll_seconds, remaining))
+
+
 def get_workspace_repositories(workspace, headers):
     repositories = []
     url = f"https://api.bitbucket.org/2.0/repositories/{workspace}"
@@ -181,8 +226,19 @@ def main():
 
     report(5, "Resolving users")
     print(f"\n{Fore.CYAN}Resolving user UUIDs...")
-    source_uuid = get_user_uuid(source_user, workspace, headers)
-    target_uuid = get_user_uuid(target_user, workspace, headers)
+    if os.getenv("ASTERA_ONBOARDING") == "1":
+        wait_minutes = int(os.getenv("BITBUCKET_INVITE_WAIT_MINUTES", "60"))
+        poll_seconds = int(os.getenv("BITBUCKET_INVITE_POLL_SECONDS", "60"))
+        try:
+            source_uuid = resolve_onboarding_user(source_user, workspace, headers)
+            print(f"Make sure {target_user} has been invited to Bitbucket workspace '{workspace}'.", flush=True)
+            target_uuid = resolve_onboarding_user(target_user, workspace, headers, wait_minutes * 60, poll_seconds)
+        except DirectoryError as exc:
+            print(f"{Fore.RED}Error: {exc}")
+            sys.exit(1)
+    else:
+        source_uuid = get_user_uuid(source_user, workspace, headers)
+        target_uuid = get_user_uuid(target_user, workspace, headers)
 
     report(15, "Fetching repositories")
     print(f"\n{Fore.CYAN}Fetching all repositories in workspace '{workspace}'...")

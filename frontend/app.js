@@ -7,7 +7,7 @@ const CHANGE_STATUSES = [
 const onboarding = {
   id: "onboarding",
   name: "Automatic onboarding",
-  purpose: "Use emails valid in both services. Atlassian runs after Azure finishes, even if some groups fail.",
+  purpose: "Use emails valid in both services. Runs Azure groups, then Jira and Confluence access, then Atlassian groups, then Bitbucket repo permissions. Invite the target to Bitbucket first; onboarding waits for them to accept.",
   inputs: [
     {key: "source_user", label: "Source user email", type: "email"},
     {key: "target_user", label: "Target user email", type: "email"},
@@ -91,7 +91,7 @@ function openModal(script) {
   $("m-purpose").textContent = script.purpose;
   $("m-warning").classList.toggle("hidden", !workflow && !script.modifies);
   $("m-warning").textContent = workflow
-    ? "This adds missing groups in both services. If a step fails, earlier additions are not undone."
+    ? "This adds missing groups and app access in Azure and Atlassian, then Bitbucket repo permissions. If a step fails, earlier additions are not undone."
     : "This script can modify users, groups or permissions.";
   $("onboarding-steps").classList.toggle("hidden", !workflow);
   if (workflow) renderSteps();
@@ -160,7 +160,9 @@ function closeModal() {
 
 function renderSteps(steps = [
   {name: "Azure Mirror User Groups", status: "pending"},
+  {name: "Atlassian Grant Jira & Confluence Access", status: "pending"},
   {name: "Atlassian Mirror User Groups", status: "pending"},
+  {name: "Bitbucket Mirror Repo Permissions", status: "pending"},
 ]) {
   const labels = {
     pending: "Waiting", running: "Running", success: "Succeeded", partial: "Completed with issues",
@@ -351,7 +353,7 @@ async function run() {
       $("form").reportValidity();
       return;
     }
-    if (!confirm(`Add ${inputs.target_user} to missing groups from ${inputs.source_user} in Azure, then Atlassian?`)) return;
+    if (!confirm(`Add ${inputs.target_user} to missing groups from ${inputs.source_user} in Azure, grant Jira and Confluence access, add missing Atlassian groups, then mirror Bitbucket repo permissions once they accept the Bitbucket invitation?`)) return;
     onboardingInputs = inputs;
   } else if (current.modifies && !confirm(`Run "${current.name}"? This can change data.`)) return;
   const version = ++viewVersion;

@@ -66,6 +66,20 @@ SCRIPTS = [
         ],
     },
     {
+        "id": "atlassian_grant_app_access",
+        "name": "Atlassian Grant Jira & Confluence Access",
+        "category": "Atlassian",
+        "purpose": "Give an existing Atlassian user Jira and Confluence access through the app access groups.",
+        "file": "atlassian_grant_app_access.py",
+        "runner": "python",
+        "modifies": True,
+        "inputs": [
+            {"key": "target_user", "label": "Target Atlassian email or account ID", "target": "stdin"},
+            {"key": "confirm", "label": "Grant missing access after preview?", "target": "stdin",
+             "type": "select", "options": ["n", "y"], "default": "n"},
+        ],
+    },
+    {
         "id": "azure_mirror_groups",
         "name": "Azure Mirror User Groups",
         "category": "Azure",

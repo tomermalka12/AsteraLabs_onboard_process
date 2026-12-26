@@ -172,13 +172,22 @@ def start_job(script, values):
     return job
 
 
+# (script, label shown in the UI, keep going if this step fails)
+ONBOARDING_STEPS = (
+    ("azure_mirror_groups", "Azure", False),
+    ("atlassian_grant_app_access", "Atlassian app access", True),
+    ("atlassian_mirror_user_groups", "Atlassian", False),
+    ("bitbucket_mirror_groups", "Bitbucket", True),
+)
+
+
 def start_onboarding(source_user, target_user):
     job = _new_job("onboarding")
     job["steps"] = []
-    for script_id in ("azure_mirror_groups", "atlassian_mirror_user_groups"):
+    for script_id, label, optional in ONBOARDING_STEPS:
         script = registry.get_script(script_id)
         step = _new_job(script_id)
-        step.update(onboarding=True, group_failures=[], name=script["name"], service=script["category"],
+        step.update(onboarding=True, group_failures=[], name=script["name"], service=label, optional=optional,
                     status="pending", phase="Waiting", progress=0)
         job["steps"].append(step)
     values = {"source_user": source_user, "target_user": target_user, "confirm": "y"}
@@ -194,26 +203,31 @@ def _run_onboarding(job, values):
         proc = _launch(step, registry.get_script(step["script_id"]), values)
         if proc is not None:
             _reader(step, proc)
-        if step["status"] == "failed":
+        if step["status"] == "failed" and step["optional"]:
+            step["progress"] = 100
+        if step["status"] == "failed" and not step["optional"]:
             for remaining in job["steps"][index + 1:]:
                 remaining.update(status="skipped", phase="Not run")
             reason = f" Reason: {step['issues'][-1]}" if step["issues"] else ""
             job.update(status="failed", exit_code=step["exit_code"], finished_at=time.time(),
                        summary=f"{step['service']} failed.{reason} Any memberships already added remain in place.")
             return
-    if job["steps"][0]["status"] == "partial":
+    problems = [s for s in job["steps"] if s["status"] in ("partial", "failed")]
+    if problems:
+        names = ", ".join(s["service"] for s in problems)
         job.update(status="partial", exit_code=GROUP_UPDATE_FAILURES_EXIT_CODE, finished_at=time.time(),
-                   summary="Atlassian completed. Review Groups not mirrored for the Azure additions that failed.")
+                   summary=f"Onboarding finished with issues in: {names}. Review Groups not added and Errors.")
     else:
         job.update(status="success", exit_code=0, finished_at=time.time(),
-                   summary="Azure and Atlassian group mirroring completed.")
+                   summary="Azure groups, Jira and Confluence access, Atlassian groups, and Bitbucket repo permissions completed.")
 
 
 def onboarding_snapshot(job):
     # Read the overall status first so the final poll always includes the last step's output.
     job = job.copy()
     steps = job["steps"]
-    active = next((s for s in steps if s["status"] not in ("success", "partial")), steps[-1])
+    started = [s for s in steps if s["status"] not in ("pending", "skipped")]
+    active = next((s for s in steps if s["status"] == "running"), started[-1] if started else steps[0])
     phase = f"{active['service']}: {active['phase']}"
     output, changes, issues = [], [], []
     for step in steps:

@@ -123,7 +123,7 @@ def wait_for_job(job_id, condition):
 
 
 @pytest.mark.parametrize("failure", [
-    None, "azure", "atlassian", "failed_change", "launch", "partial", "partial_then_atlassian",
+    None, "azure", "access", "atlassian", "bitbucket", "failed_change", "launch", "partial", "partial_then_atlassian",
 ])
 def test_onboarding_runs_in_order_and_reports_group_failures(monkeypatch, tmp_path, failure):
     from app.services import runner
@@ -133,22 +133,30 @@ def test_onboarding_runs_in_order_and_reports_group_failures(monkeypatch, tmp_pa
     monkeypatch.setenv("AZURE_TARGET_USER", "wrong@example.com")
     gate = tmp_path / "azure-finished"
     partial = failure in ("partial", "partial_then_atlassian")
+    groups = {"azure_mirror_groups": "Azure Team", "atlassian_grant_app_access": "confluence-users",
+              "atlassian_mirror_user_groups": "Jira Team", "bitbucket_mirror_groups": "repo-a"}
+    stdin = {"azure_mirror_groups": ["from@example.com", "to@example.com"],
+             "atlassian_grant_app_access": ["to@example.com", "y"],
+             "atlassian_mirror_user_groups": ["from@example.com", "to@example.com", "y"],
+             "bitbucket_mirror_groups": ["from@example.com", "to@example.com", "y"]}
 
     def command(script):
-        commands.append(script["id"])
-        azure = script["id"] == "azure_mirror_groups"
+        sid = script["id"]
+        commands.append(sid)
+        azure = sid == "azure_mirror_groups"
         if failure == "launch":
             return [str(tmp_path / "missing-script")]
-        exit_code = (2 if azure and partial else int(
-            failure == ("azure" if azure else "atlassian") or (not azure and failure == "partial_then_atlassian")
-        ))
-        status = "failed" if failure == "failed_change" or exit_code else "applied"
+        failing = {"azure": "azure_mirror_groups", "access": "atlassian_grant_app_access",
+                   "atlassian": "atlassian_mirror_user_groups", "bitbucket": "bitbucket_mirror_groups",
+                   "partial_then_atlassian": "atlassian_mirror_user_groups"}.get(failure)
+        exit_code = 2 if azure and partial else int(sid == failing)
+        status = "failed" if (azure and failure == "failed_change") or exit_code else "applied"
         code = f"""
 import os, sys, time
 from progress import change, report
 assert os.environ["ASTERA_ONBOARDING"] == "1"
 assert not os.getenv("AZURE_SOURCE_USER") and not os.getenv("AZURE_TARGET_USER")
-assert sys.stdin.read().splitlines() == ["from@example.com", "to@example.com"] + {[] if azure else ["y"]}
+assert sys.stdin.read().splitlines() == {stdin[sid]!r}
 print("Working on a group")
 report(40, "Checking groups")
 if {azure}:
@@ -158,7 +166,7 @@ if {azure}:
         time.sleep(0.02)
     else:
         sys.exit("Timed out waiting for test")
-change("Add to group", "{'Azure Team' if azure else 'Jira Team'}", "{status}")
+change("Add to group", "{groups[sid]}", "{status}")
 report(99, "Done", "Processed Team")
 sys.exit({exit_code})
 """
@@ -169,29 +177,45 @@ sys.exit({exit_code})
     assert response.status_code == 200
     job_id = response.json()["id"]
     if failure != "launch":
-        active = wait_for_job(job_id, lambda j: j["progress"] == 20)
-        assert [s["status"] for s in active["steps"]] == ["running", "pending"]
+        active = wait_for_job(job_id, lambda j: j["progress"] == 10)
+        assert [s["status"] for s in active["steps"]] == ["running", "pending", "pending", "pending"]
         assert "Working on a group" in active["output"]
         assert commands == ["azure_mirror_groups"]
         gate.touch()
     job = wait_for_job(job_id, lambda j: j["status"] != "running")
-    expected = "partial" if failure == "partial" else "failed" if failure else "success"
+    stopped = failure in ("azure", "failed_change", "launch")
+    expected = ("partial" if failure in ("partial", "access", "bitbucket")
+                else "failed" if failure in ("azure", "atlassian", "failed_change", "launch", "partial_then_atlassian")
+                else "success")
     assert job["status"] == expected
     assert (job["progress"] == 100) == (expected != "failed")
-    assert bool(job["issues"]) == (expected == "failed")
+    assert bool(job["issues"]) == (expected == "failed" or failure in ("access", "bitbucket"))
     expected_groups = []
     if partial or failure in ("azure", "failed_change"):
         expected_groups.append({"service": "Azure", "group": "Azure Team", "detail": None})
+    if failure == "access":
+        expected_groups.append({"service": "Atlassian app access", "group": "confluence-users", "detail": None})
     if failure in ("atlassian", "partial_then_atlassian"):
         expected_groups.append({"service": "Atlassian", "group": "Jira Team", "detail": None})
+    if failure == "bitbucket":
+        expected_groups.append({"service": "Bitbucket", "group": "repo-a", "detail": None})
     assert job["group_failures"] == expected_groups
-    if failure in ("azure", "failed_change", "launch"):
+    if failure in ("atlassian", "partial_then_atlassian"):
+        assert commands == list(groups)[:3]
+        assert [s["status"] for s in job["steps"]][2:] == ["failed", "skipped"]
+    elif stopped:
         assert commands == ["azure_mirror_groups"]
-        assert [s["status"] for s in job["steps"]] == ["failed", "skipped"]
+        assert [s["status"] for s in job["steps"]] == ["failed", "skipped", "skipped", "skipped"]
     else:
-        assert commands == ["azure_mirror_groups", "atlassian_mirror_user_groups"]
+        assert commands == list(groups)
         assert [s["status"] for s in job["steps"]] == [
-            "partial" if partial else "success", "failed" if expected == "failed" else "success",
+            "partial" if partial else "success",
+            "failed" if failure == "access" else "success",
+            "success",
+            "failed" if failure == "bitbucket" else "success",
         ]
-        assert [c["action"] for c in job["changes"]] == ["Azure: Add to group", "Atlassian: Add to group"]
+        assert [c["action"] for c in job["changes"]] == [
+            "Azure: Add to group", "Atlassian app access: Add to group", "Atlassian: Add to group",
+            "Bitbucket: Add to group",
+        ]
         assert job["steps"][0]["summary"] == "Processed Team"
