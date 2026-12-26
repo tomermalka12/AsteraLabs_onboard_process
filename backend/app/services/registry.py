@@ -54,7 +54,7 @@ SCRIPTS = [
         "id": "atlassian_mirror_user_groups",
         "name": "Atlassian Mirror User Groups",
         "category": "Atlassian",
-        "purpose": "Copy group memberships between existing users in an Atlassian Administration directory.",
+        "purpose": "Copy Atlassian Administration group memberships between existing users.",
         "file": "atlassian_mirror_user_groups.py",
         "runner": "python",
         "modifies": True,

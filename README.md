@@ -44,19 +44,25 @@ emails, run the two scripts separately with the appropriate identifiers.
 
 ### Atlassian Administration group mirroring
 
-**Atlassian Mirror User Groups** uses the organization directory shown in
-**Atlassian Administration → Users → Groups**, not Jira's site API. Both users
-must already exist in the configured directory. The standalone script accepts
-exact email addresses or Atlassian account IDs and previews the missing groups
-before applying changes. It never invites users or removes memberships.
+**Atlassian Mirror User Groups** copies the groups shown in
+**Atlassian Administration → Users → Groups** from one existing user to another.
+The standalone script accepts exact email addresses or Atlassian account IDs and
+previews the missing groups before applying changes. It never invites users or
+removes memberships.
 
-Set `ATLASSIAN_ORG_ID`, `ATLASSIAN_DIRECTORY_ID` and `ATLASSIAN_ADMIN_API_KEY` in
-the root `.env`. Create the organization key under **Atlassian Administration →
-Settings → API keys**. Use the same organization ID and the directory ID from
-the [Get directories API](https://developer.atlassian.com/cloud/admin/organization/rest/api-group-directory/).
-The key needs permission to read users and groups and add group members. Keep
-it private. The `JIRA_*` settings still apply to **Bitbucket to Jira Group Copy**,
-not this script.
+It uses one of two credential sets from the root `.env`:
+
+1. **Organization API (preferred, needs the organization admin role):** set
+   `ATLASSIAN_ORG_ID`, `ATLASSIAN_DIRECTORY_ID` and `ATLASSIAN_ADMIN_API_KEY`.
+   Create the key under **Atlassian Administration → Settings → API keys** and
+   get the directory ID from the
+   [Get directories API](https://developer.atlassian.com/cloud/admin/organization/rest/api-group-directory/).
+   The key needs permission to read users and groups and add group members.
+2. **Jira site API (fallback):** if any organization setting is empty, the
+   script uses `JIRA_DOMAIN`, `JIRA_USER` and `JIRA_API_TOKEN`. The Jira user
+   must be a Jira administrator who can manage groups.
+
+Keep keys private.
 
 Groups managed by an external identity provider are listed as not mirrored if
 the target is missing from them. Update those memberships in the identity

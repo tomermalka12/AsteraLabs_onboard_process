@@ -78,3 +78,44 @@ def test_directory_search_rejection_is_not_treated_as_empty(monkeypatch):
     monkeypatch.setattr(mirror, "post", lambda *_: SimpleNamespace(status_code=403))
     with pytest.raises(mirror.DirectoryError, match="HTTP 403"):
         mirror.groups_for("user-id", "directory", {})
+
+
+def test_falls_back_to_jira_site_api_without_org_settings(monkeypatch, capsys):
+    for key in mirror.ORG_KEYS:
+        monkeypatch.delenv(key, raising=False)
+    for key, value in {"JIRA_DOMAIN": "acme.atlassian.net", "JIRA_USER": "admin@example.com",
+                       "JIRA_API_TOKEN": "token", "ASTERA_PROGRESS": "1"}.items():
+        monkeypatch.setenv(key, value)
+    answers = iter(["source@example.com", "target-id", "y"])
+    monkeypatch.setattr(mirror, "load_dotenv", lambda *_: None)
+    monkeypatch.setattr("builtins.input", lambda _: next(answers))
+    writes = []
+    groups = {"source": [{"groupId": "g1", "name": "jira-users"}, {"groupId": "g2", "name": "dev"},
+                         {"groupId": "g3", "name": "synced"}],
+              "target-id": [{"groupId": "g1", "name": "jira-users"}]}
+
+    def request(method, url, *, auth, timeout, allow_redirects, headers, params=None, json=None):
+        assert auth == ("admin@example.com", "token")
+        path = url.removeprefix("https://acme.atlassian.net/rest/api/3")
+        if path == "/user/search":
+            data = [{"accountId": "other", "emailAddress": "source@example.com.au"},
+                    {"accountId": "source", "emailAddress": "SOURCE@example.com"}]
+        elif path == "/user":
+            data = {"accountId": params["accountId"]}
+        elif path == "/user/groups":
+            data = groups[params["accountId"]]
+        else:
+            assert (method, path) == ("POST", "/group/user")
+            writes.append((params["groupId"], json))
+            if params["groupId"] == "g2":
+                return SimpleNamespace(status_code=201)
+            return SimpleNamespace(status_code=403, json=lambda: {"errorMessages": ["Group is managed by SCIM"]})
+        return SimpleNamespace(status_code=200, json=lambda: data)
+
+    monkeypatch.setattr(mirror.requests, "request", request)
+    assert mirror.main() == 1
+    changes = [json.loads(line.split(":", 1)[1]) for line in capsys.readouterr().out.splitlines()
+               if line.startswith("ASTERA_CHANGE:")]
+    assert writes == [("g2", {"accountId": "target-id"}), ("g3", {"accountId": "target-id"})]
+    assert [(c["target"], c["status"]) for c in changes] == [("dev", "applied"), ("synced", "failed")]
+    assert "HTTP 403" in changes[1]["detail"] and "SCIM" in changes[1]["detail"]

@@ -19,10 +19,17 @@ class DirectoryError(Exception):
     pass
 
 
+ORG_KEYS = ("ATLASSIAN_ORG_ID", "ATLASSIAN_DIRECTORY_ID", "ATLASSIAN_ADMIN_API_KEY")
+JIRA_KEYS = ("JIRA_DOMAIN", "JIRA_USER", "JIRA_API_TOKEN")
+
+
+def configured(keys):
+    return [os.getenv(key, "").strip() for key in keys]
+
+
 def directory_config():
-    keys = ("ATLASSIAN_ORG_ID", "ATLASSIAN_DIRECTORY_ID", "ATLASSIAN_ADMIN_API_KEY")
-    values = [os.getenv(key, "").strip() for key in keys]
-    missing = [key for key, value in zip(keys, values) if not value]
+    values = configured(ORG_KEYS)
+    missing = [key for key, value in zip(ORG_KEYS, values) if not value]
     if missing:
         raise DirectoryError(f"Set {', '.join(missing)} in the project .env file.")
     org_id, directory_id, api_key = values
@@ -108,29 +115,120 @@ def add_group(group, target_id, directory, headers):
     return "applied", "Membership added."
 
 
+class JiraSite:
+    """Same groups as Atlassian Administration, managed through a Jira admin's site API token."""
+
+    def __init__(self, domain, user, token):
+        self.base = (domain if domain.startswith("http") else f"https://{domain}").rstrip("/") + "/rest/api/3"
+        self.auth = (user, token)
+
+    def request(self, method, path, operation, **kwargs):
+        try:
+            return requests.request(method, f"{self.base}{path}", auth=self.auth, timeout=REQUEST_TIMEOUT,
+                                    allow_redirects=False, headers={"Accept": "application/json"}, **kwargs)
+        except requests.RequestException as exc:
+            raise DirectoryError(f"{operation}: request could not be confirmed ({type(exc).__name__}).") from exc
+
+    def json(self, response, operation):
+        if response.status_code != 200:
+            raise DirectoryError(f"{operation}: HTTP {response.status_code}. Check JIRA_* settings and permissions.")
+        try:
+            return response.json()
+        except ValueError as exc:
+            raise DirectoryError(f"{operation}: invalid JSON.") from exc
+
+    def resolve_user(self, identifier):
+        if "@" in identifier:
+            operation = "Search Atlassian users"
+            users = self.json(self.request("GET", "/user/search", operation,
+                                           params={"query": identifier, "maxResults": 50}), operation)
+            matches = [u.get("accountId") for u in users if isinstance(u, dict)
+                       and str(u.get("emailAddress", "")).casefold() == identifier.casefold()]
+        else:
+            response = self.request("GET", "/user", "Get Atlassian user", params={"accountId": identifier})
+            matches = [] if response.status_code == 404 else [self.json(response, "Get Atlassian user").get("accountId")]
+        if len(matches) != 1 or not isinstance(matches[0], str) or not matches[0]:
+            raise DirectoryError(
+                f"No unique Atlassian user matched '{identifier}'. Check the email or Atlassian account ID."
+            )
+        return matches[0]
+
+    def groups_for(self, account_id):
+        operation = "Read Atlassian user groups"
+        groups = {}
+        for group in self.json(self.request("GET", "/user/groups", operation, params={"accountId": account_id}),
+                               operation):
+            if not isinstance(group, dict) or not all(isinstance(group.get(k), str) and group[k]
+                                                      for k in ("groupId", "name")):
+                raise DirectoryError("Atlassian returned a group without an ID or name.")
+            groups[group["groupId"]] = {"id": group["groupId"], "name": group["name"]}
+        return groups
+
+    def add_group(self, group, target_id):
+        response = self.request("POST", "/group/user", "Add Atlassian group membership",
+                                params={"groupId": group["id"]}, json={"accountId": target_id})
+        if response.status_code == 201:
+            return "applied", "Membership added."
+        if response.status_code == 400 and group["id"] in self.groups_for(target_id):
+            return "skipped", "Already a member."
+        try:
+            reason = "; ".join(response.json().get("errorMessages", []))
+        except (ValueError, AttributeError):
+            reason = ""
+        raise DirectoryError(f"Atlassian rejected the membership update (HTTP {response.status_code})."
+                             + (f" {reason}" if reason else ""))
+
+
+class OrgDirectory:
+    def __init__(self):
+        self.directory, self.headers = directory_config()
+
+    def resolve_user(self, identifier):
+        return resolve_user(identifier, self.directory, self.headers)
+
+    def groups_for(self, account_id):
+        return groups_for(account_id, self.directory, self.headers)
+
+    def add_group(self, group, target_id):
+        return add_group(group, target_id, self.directory, self.headers)
+
+
+def select_backend():
+    if all(configured(ORG_KEYS)):
+        print("Using Atlassian Administration organization API.")
+        return OrgDirectory()
+    jira = configured(JIRA_KEYS)
+    if all(jira):
+        print("Using Jira site admin API (Atlassian Administration API key not configured).")
+        return JiraSite(*jira)
+    raise DirectoryError(
+        f"Set either {', '.join(ORG_KEYS)} or {', '.join(JIRA_KEYS)} in the project .env file."
+    )
+
+
 def mirror_groups():
     report(0, "Reading user identifiers")
-    directory, headers = directory_config()
+    backend = select_backend()
     source_input = input("Source Atlassian email or account ID: ").strip()
     target_input = input("Target Atlassian email or account ID: ").strip()
     if not source_input or not target_input:
         raise DirectoryError("Both source and target user identifiers are required.")
 
-    report(10, "Finding users in Atlassian Administration")
-    source_id = resolve_user(source_input, directory, headers)
-    target_id = resolve_user(target_input, directory, headers)
+    report(10, "Finding users in Atlassian")
+    source_id = backend.resolve_user(source_input)
+    target_id = backend.resolve_user(target_input)
     if source_id == target_id:
         raise DirectoryError("Source and target resolve to the same Atlassian user; no changes made.")
-    report(30, "Reading organization directory groups")
-    source_groups = groups_for(source_id, directory, headers)
-    target_groups = groups_for(target_id, directory, headers)
+    report(30, "Reading Atlassian groups")
+    source_groups = backend.groups_for(source_id)
+    target_groups = backend.groups_for(target_id)
     missing = [group for group_id, group in source_groups.items() if group_id not in target_groups]
     print(f"Found {len(source_groups)} source group(s); {len(missing)} missing from the target.")
     for group in missing:
         print(f"  - {group['name']}")
 
     if not missing:
-        report(99, "No changes needed", "Target already belongs to all source groups in this directory.")
+        report(99, "No changes needed", "Target already belongs to all source groups.")
         return 0
     if input("Add the missing groups to the target user? (y/N): ").strip().lower() != "y":
         for group in missing:
@@ -142,7 +240,7 @@ def mirror_groups():
     for index, group in enumerate(missing, 1):
         print(f"Processing Atlassian group: {group['name']}", flush=True)
         try:
-            status, detail = add_group(group, target_id, directory, headers)
+            status, detail = backend.add_group(group, target_id)
         except DirectoryError as exc:
             status, detail = "failed", str(exc)
             print(f"Failed to mirror '{group['name']}': {detail}")
