@@ -6,6 +6,12 @@ import pytest
 from app.scripts import atlassian_grant_app_access as grant
 
 
+def test_default_access_groups_excludes_service_groups(monkeypatch):
+    monkeypatch.delenv("ATLASSIAN_APP_ACCESS_GROUPS", raising=False)
+
+    assert grant.access_groups() == ["jira-software-users-asteralabs", "confluence-users"]
+
+
 @pytest.mark.parametrize("confirm", ["n", "y"])
 def test_grants_only_missing_access_groups(monkeypatch, capsys, confirm):
     for key, value in {"JIRA_DOMAIN": "acme.atlassian.net", "JIRA_USER": "admin@example.com",

@@ -31,11 +31,10 @@ emails, each valid as both an Azure sign-in name and an Atlassian email.
    Graph to add missing, non-dynamic group memberships. An Azure sign-in,
    lookup, or other interruption stops onboarding; individual group failures do not.
 2. **Atlassian Grant Jira & Confluence Access** adds the target to the app access
-   groups (by default `jira-software-users-asteralabs`, `jira-servicedesk-users`,
-   `jira-customer-service-users-asteralabs` and `confluence-users`; override with
-   `ATLASSIAN_APP_ACCESS_GROUPS`). It uses the `JIRA_*` settings, which must belong
-   to a site admin. If this step fails (for example, no free license seats),
-   onboarding continues and reports it.
+   groups (by default `jira-software-users-asteralabs` and `confluence-users`;
+   override with `ATLASSIAN_APP_ACCESS_GROUPS`). It uses the `JIRA_*` settings,
+   which must belong to a site admin. If this step fails (for example, no free
+   license seats), onboarding continues and reports it.
 3. **Atlassian Mirror User Groups** copies the source's Atlassian groups to the
    target. A failure here fails onboarding.
 4. **Bitbucket Mirror Repo Permissions** copies the source's explicit repository

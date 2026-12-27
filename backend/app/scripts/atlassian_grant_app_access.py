@@ -12,12 +12,8 @@ else:
     from progress import change, report
 
 
-# Membership in these groups grants Jira Software, Jira Service Management,
-# Customer Service Management and Confluence access.
-DEFAULT_ACCESS_GROUPS = (
-    "jira-software-users-asteralabs,jira-servicedesk-users,"
-    "jira-customer-service-users-asteralabs,confluence-users"
-)
+# Membership in these groups grants Jira Software and Confluence access.
+DEFAULT_ACCESS_GROUPS = "jira-software-users-asteralabs,confluence-users"
 
 
 def access_groups():
