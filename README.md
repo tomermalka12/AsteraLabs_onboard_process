@@ -27,17 +27,22 @@ Choose **Open onboarding** above the script list. Enter two different work
 emails, each valid as both an Azure sign-in name and an Atlassian email.
 **Start onboarding** asks for one confirmation to apply all steps, not a preview:
 
-1. **Azure Mirror User Groups** uses `DefaultAzureCredential` and Microsoft
+1. **Prepare target Entra account** enables the target if disabled, sets the
+   company name to **Astera Labs**, assigns **Microsoft 365 E3** (`SPE_E3`) if
+   not already assigned, and ensures direct membership in **New Hires Device
+   Enrollment Group** and **New Mac Device Enrollment Group**. If setup
+   fails, the remaining steps don't run; changes already applied are not undone.
+2. **Azure Mirror User Groups** uses `DefaultAzureCredential` and Microsoft
    Graph to add missing, non-dynamic group memberships. An Azure sign-in,
    lookup, or other interruption stops onboarding; individual group failures do not.
-2. **Atlassian Grant Jira & Confluence Access** adds the target to the app access
+3. **Atlassian Grant Jira & Confluence Access** adds the target to the app access
    groups (by default `jira-software-users-asteralabs` and `confluence-users`;
    override with `ATLASSIAN_APP_ACCESS_GROUPS`). It uses the `JIRA_*` settings,
    which must belong to a site admin. If this step fails (for example, no free
    license seats), onboarding continues and reports it.
-3. **Atlassian Mirror User Groups** copies the source's Atlassian groups to the
+4. **Atlassian Mirror User Groups** copies the source's Atlassian groups to the
    target. A failure here fails onboarding.
-4. **Bitbucket Mirror Repo Permissions** copies the source's explicit repository
+5. **Bitbucket Mirror Repo Permissions** copies the source's explicit repository
    permissions. Bitbucket's API can't invite users and only grants permissions to
    workspace members, so **invite the target to the Bitbucket workspace yourself**
    (before or during onboarding). The step finds both users by exact email and
@@ -46,10 +51,22 @@ emails, each valid as both an Azure sign-in name and an Atlassian email.
    accept in time, onboarding finishes with issues; run **Bitbucket Mirror Repo
    Permissions** later.
 
+Entra setup uses the same Azure credential as the mirror step. It needs Graph
+permissions and Entra roles that allow updating the target's account and
+company, assigning licenses, and reading and changing group memberships. See
+Microsoft's documentation for [updating users](https://learn.microsoft.com/graph/api/user-update),
+[assigning licenses](https://learn.microsoft.com/graph/api/user-assignlicense),
+and [adding group members](https://learn.microsoft.com/graph/api/group-post-members).
+The target needs an existing Usage location and the tenant needs an available
+seat if E3 must be assigned. Both enrollment group names must resolve uniquely
+to groups whose memberships Microsoft Graph can change.
+
 The steps run on the server. Close and reopen the onboarding window on the
 same page to resume watching. Each step accounts for an equal share of the
 progress bar. Review the step summaries, live activity, changes and errors.
-**Groups not added** lists failed additions by step. If any step had failures
+**Groups not added** lists failed additions by step. Use **Copy unmirrored
+Entra groups** to copy just the failed Azure mirror group names, one per line.
+Dynamic groups are excluded because they can't be added manually. If any step had failures
 but onboarding still reached the end, it shows **Completed with issues** at
 100%; no earlier additions are undone. If the users have different Azure and
 Atlassian emails, run the scripts separately with the appropriate identifiers.
@@ -166,7 +183,16 @@ Scripts report to the UI by printing lines to stdout when `ASTERA_PROGRESS=1`:
 Python scripts use `report()` and `change()` from `scripts/progress.py`.
 Scripts that print nothing show an indeterminate bar. Review the output as well. If a status request fails, use **Refresh run status**
 rather than starting the script again. Closing and reopening a script within
-the same page resumes its latest run; job history is not persisted on restart.
+the same page resumes its latest run. Choose **Run history** above the script
+list for the last 100 completed runs, including their summaries and Entra
+mirror failures. History survives app restarts, but runs completed before this
+feature and runs interrupted by an app shutdown aren't recoverable. Raw output
+is available only from the live run view.
+
+Summaries are stored locally in `.run-history/runs.sqlite3` (override the path
+with `ASTERA_RUN_HISTORY_DB`). Docker Compose uses the `run-history` volume.
+The history can contain employee emails and group names: keep its directory
+private and restrict access to the app.
 
 ## Run on macOS
 

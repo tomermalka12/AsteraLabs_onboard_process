@@ -4,5 +4,11 @@ services:
       context: .
       dockerfile: backend/Dockerfile
     env_file: .env
+    environment:
+      ASTERA_RUN_HISTORY_DB: /srv/.run-history/runs.sqlite3
+    volumes:
+      - run-history:/srv/.run-history
     ports:
       - "8000:8000"
+volumes:
+  run-history:

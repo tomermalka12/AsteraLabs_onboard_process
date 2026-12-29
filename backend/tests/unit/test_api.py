@@ -10,8 +10,12 @@ client = TestClient(app)
 
 
 @pytest.fixture(autouse=True)
-def disable_real_jenkins(monkeypatch):
+def isolate_runs(monkeypatch, tmp_path):
+    from app.services import runner
+
     monkeypatch.setenv("JENKINS_URL", "")
+    monkeypatch.setenv("ASTERA_RUN_HISTORY_DB", str(tmp_path / "runs.sqlite3"))
+    monkeypatch.setattr(runner, "JOBS", {})
 
 
 def test_lists_scripts():
@@ -40,6 +44,10 @@ def test_run_read_only_script():
         time.sleep(0.5)
     assert job["status"] in ("success", "failed")
     assert job["output"]
+    history = client.get("/api/jobs").json()
+    assert history[0]["id"] == job["id"]
+    assert history[0]["status"] == job["status"]
+    assert "output" not in history[0]
 
 
 @pytest.mark.parametrize("exit_code", [0, 1])
@@ -123,7 +131,8 @@ def wait_for_job(job_id, condition):
 
 
 @pytest.mark.parametrize("failure", [
-    None, "azure", "access", "atlassian", "bitbucket", "failed_change", "launch", "partial", "partial_then_atlassian",
+    None, "setup", "azure", "access", "atlassian", "bitbucket",
+    "failed_change", "launch", "partial", "partial_then_atlassian",
 ])
 def test_onboarding_runs_in_order_and_reports_group_failures(monkeypatch, tmp_path, failure):
     from app.services import runner
@@ -133,9 +142,11 @@ def test_onboarding_runs_in_order_and_reports_group_failures(monkeypatch, tmp_pa
     monkeypatch.setenv("AZURE_TARGET_USER", "wrong@example.com")
     gate = tmp_path / "azure-finished"
     partial = failure in ("partial", "partial_then_atlassian")
-    groups = {"azure_mirror_groups": "Azure Team", "atlassian_grant_app_access": "confluence-users",
+    groups = {"azure_prepare_user": "Enrollment Group", "azure_mirror_groups": "Azure Team",
+              "atlassian_grant_app_access": "confluence-users",
               "atlassian_mirror_user_groups": "Jira Team", "bitbucket_mirror_groups": "repo-a"}
-    stdin = {"azure_mirror_groups": ["from@example.com", "to@example.com"],
+    stdin = {"azure_prepare_user": ["to@example.com"],
+             "azure_mirror_groups": ["from@example.com", "to@example.com"],
              "atlassian_grant_app_access": ["to@example.com", "y"],
              "atlassian_mirror_user_groups": ["from@example.com", "to@example.com", "y"],
              "bitbucket_mirror_groups": ["from@example.com", "to@example.com", "y"]}
@@ -146,7 +157,8 @@ def test_onboarding_runs_in_order_and_reports_group_failures(monkeypatch, tmp_pa
         azure = sid == "azure_mirror_groups"
         if failure == "launch":
             return [str(tmp_path / "missing-script")]
-        failing = {"azure": "azure_mirror_groups", "access": "atlassian_grant_app_access",
+        failing = {"setup": "azure_prepare_user", "azure": "azure_mirror_groups",
+                   "access": "atlassian_grant_app_access",
                    "atlassian": "atlassian_mirror_user_groups", "bitbucket": "bitbucket_mirror_groups",
                    "partial_then_atlassian": "atlassian_mirror_user_groups"}.get(failure)
         exit_code = 2 if azure and partial else int(sid == failing)
@@ -176,21 +188,23 @@ sys.exit({exit_code})
     response = client.post("/api/onboarding/run", json=ONBOARDING)
     assert response.status_code == 200
     job_id = response.json()["id"]
-    if failure != "launch":
-        active = wait_for_job(job_id, lambda j: j["progress"] == 10)
-        assert [s["status"] for s in active["steps"]] == ["running", "pending", "pending", "pending"]
+    if failure not in ("setup", "launch"):
+        active = wait_for_job(job_id, lambda j: j["progress"] == 28)
+        assert [s["status"] for s in active["steps"]] == ["success", "running", "pending", "pending", "pending"]
         assert "Working on a group" in active["output"]
-        assert commands == ["azure_mirror_groups"]
+        assert commands == list(groups)[:2]
         gate.touch()
     job = wait_for_job(job_id, lambda j: j["status"] != "running")
-    stopped = failure in ("azure", "failed_change", "launch")
     expected = ("partial" if failure in ("partial", "access", "bitbucket")
-                else "failed" if failure in ("azure", "atlassian", "failed_change", "launch", "partial_then_atlassian")
+                else "failed" if failure in ("setup", "azure", "atlassian", "failed_change",
+                                             "launch", "partial_then_atlassian")
                 else "success")
     assert job["status"] == expected
     assert (job["progress"] == 100) == (expected != "failed")
     assert bool(job["issues"]) == (expected == "failed" or failure in ("access", "bitbucket"))
     expected_groups = []
+    if failure == "setup":
+        expected_groups.append({"service": "Entra setup", "group": "Enrollment Group", "detail": None})
     if partial or failure in ("azure", "failed_change"):
         expected_groups.append({"service": "Azure", "group": "Azure Team", "detail": None})
     if failure == "access":
@@ -200,22 +214,34 @@ sys.exit({exit_code})
     if failure == "bitbucket":
         expected_groups.append({"service": "Bitbucket", "group": "repo-a", "detail": None})
     assert job["group_failures"] == expected_groups
+    runner.JOBS.clear()
+    archived = client.get("/api/jobs").json()
+    assert archived == [{
+        **{key: job[key] for key in ("id", "script_id", "status", "started_at", "finished_at",
+                                     "summary", "steps", "group_failures")},
+        "source_user": ONBOARDING["source_user"], "target_user": ONBOARDING["target_user"],
+    }]
     if failure in ("atlassian", "partial_then_atlassian"):
-        assert commands == list(groups)[:3]
-        assert [s["status"] for s in job["steps"]][2:] == ["failed", "skipped"]
-    elif stopped:
-        assert commands == ["azure_mirror_groups"]
-        assert [s["status"] for s in job["steps"]] == ["failed", "skipped", "skipped", "skipped"]
+        assert commands == list(groups)[:4]
+        assert [s["status"] for s in job["steps"]][3:] == ["failed", "skipped"]
+    elif failure in ("setup", "launch"):
+        assert commands == ["azure_prepare_user"]
+        assert [s["status"] for s in job["steps"]] == ["failed", "skipped", "skipped", "skipped", "skipped"]
+    elif failure in ("azure", "failed_change"):
+        assert commands == list(groups)[:2]
+        assert [s["status"] for s in job["steps"]] == ["success", "failed", "skipped", "skipped", "skipped"]
     else:
         assert commands == list(groups)
         assert [s["status"] for s in job["steps"]] == [
+            "success",
             "partial" if partial else "success",
             "failed" if failure == "access" else "success",
             "success",
             "failed" if failure == "bitbucket" else "success",
         ]
         assert [c["action"] for c in job["changes"]] == [
-            "Azure: Add to group", "Atlassian app access: Add to group", "Atlassian: Add to group",
+            "Entra setup: Add to group", "Azure: Add to group", "Atlassian app access: Add to group",
+            "Atlassian: Add to group",
             "Bitbucket: Add to group",
         ]
         assert job["steps"][0]["summary"] == "Processed Team"

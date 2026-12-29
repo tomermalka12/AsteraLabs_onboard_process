@@ -1,6 +1,8 @@
 import json
+import logging
 import os
 import re
+import sqlite3
 import subprocess
 import sys
 import threading
@@ -9,8 +11,9 @@ import uuid
 from pathlib import Path
 
 from app.scripts.progress import GROUP_UPDATE_FAILURES_EXIT_CODE
-from app.services import jenkins, registry
+from app.services import history, jenkins, registry
 
+logger = logging.getLogger(__name__)
 SCRIPTS_DIR = Path(__file__).resolve().parent.parent / "scripts"
 JOBS = {}
 MAX_JOBS = 100
@@ -52,7 +55,7 @@ def _add_change(job, text):
         job["changes"].append({k: event.get(k) for k in ("action", "target", "status", "detail")})
 
 
-def _reader(job, proc):
+def _reader(job, proc, archive=False):
     for line in proc.stdout:
         line = ANSI.sub("", line.rstrip("\n"))
         if line.startswith(CHANGE_PREFIX):
@@ -95,7 +98,10 @@ def _reader(job, proc):
         job["phase"] = "Run complete"
         job["summary"] = job["summary"] or "Script finished with exit code 0. Review the output for details."
     job["finished_at"] = time.time()
-    job["status"] = "partial" if partial else "failed" if failed else "success"
+    status = "partial" if partial else "failed" if failed else "success"
+    if archive:
+        _archive(job, status)
+    job["status"] = status
 
 
 def _new_job(script_id):
@@ -167,13 +173,16 @@ def start_job(script, values):
     proc = _launch(job, script, values)
     _store(job)
     if proc is not None:
-        threading.Thread(target=_reader, args=(job, proc), daemon=True).start()
+        threading.Thread(target=_reader, args=(job, proc, True), daemon=True).start()
+    else:
+        _archive(job, job["status"])
     jenkins.notify(job)
     return job
 
 
 # (script, label shown in the UI, keep going if this step fails)
 ONBOARDING_STEPS = (
+    ("azure_prepare_user", "Entra setup", False),
     ("azure_mirror_groups", "Azure", False),
     ("atlassian_grant_app_access", "Atlassian app access", True),
     ("atlassian_mirror_user_groups", "Atlassian", False),
@@ -181,11 +190,18 @@ ONBOARDING_STEPS = (
 )
 
 
+def _onboarding_script(script_id):
+    if script_id == registry.ONBOARDING_PREPARATION["id"]:
+        return registry.ONBOARDING_PREPARATION
+    return registry.get_script(script_id)
+
+
 def start_onboarding(source_user, target_user):
     job = _new_job("onboarding")
+    job.update(source_user=source_user, target_user=target_user)
     job["steps"] = []
     for script_id, label, optional in ONBOARDING_STEPS:
-        script = registry.get_script(script_id)
+        script = _onboarding_script(script_id)
         step = _new_job(script_id)
         step.update(onboarding=True, group_failures=[], name=script["name"], service=label, optional=optional,
                     status="pending", phase="Waiting", progress=0)
@@ -200,7 +216,7 @@ def start_onboarding(source_user, target_user):
 def _run_onboarding(job, values):
     for index, step in enumerate(job["steps"]):
         step.update(status="running", phase="Starting script", started_at=time.time())
-        proc = _launch(step, registry.get_script(step["script_id"]), values)
+        proc = _launch(step, _onboarding_script(step["script_id"]), values)
         if proc is not None:
             _reader(step, proc)
         if step["status"] == "failed" and step["optional"]:
@@ -209,17 +225,23 @@ def _run_onboarding(job, values):
             for remaining in job["steps"][index + 1:]:
                 remaining.update(status="skipped", phase="Not run")
             reason = f" Reason: {step['issues'][-1]}" if step["issues"] else ""
-            job.update(status="failed", exit_code=step["exit_code"], finished_at=time.time(),
-                       summary=f"{step['service']} failed.{reason} Any memberships already added remain in place.")
+            job.update(exit_code=step["exit_code"], finished_at=time.time(),
+                       summary=f"{step['service']} failed.{reason} Any changes already applied remain in place.")
+            _archive(job, "failed")
+            job["status"] = "failed"
             return
     problems = [s for s in job["steps"] if s["status"] in ("partial", "failed")]
     if problems:
         names = ", ".join(s["service"] for s in problems)
-        job.update(status="partial", exit_code=GROUP_UPDATE_FAILURES_EXIT_CODE, finished_at=time.time(),
+        job.update(exit_code=GROUP_UPDATE_FAILURES_EXIT_CODE, finished_at=time.time(),
                    summary=f"Onboarding finished with issues in: {names}. Review Groups not added and Errors.")
     else:
-        job.update(status="success", exit_code=0, finished_at=time.time(),
-                   summary="Azure groups, Jira and Confluence access, Atlassian groups, and Bitbucket repo permissions completed.")
+        job.update(exit_code=0, finished_at=time.time(),
+                   summary="Entra setup, Azure groups, Jira and Confluence access, Atlassian groups, "
+                           "and Bitbucket repo permissions completed.")
+    status = "partial" if problems else "success"
+    _archive(job, status)
+    job["status"] = status
 
 
 def onboarding_snapshot(job):
@@ -229,7 +251,7 @@ def onboarding_snapshot(job):
     started = [s for s in steps if s["status"] not in ("pending", "skipped")]
     active = next((s for s in steps if s["status"] == "running"), started[-1] if started else steps[0])
     phase = f"{active['service']}: {active['phase']}"
-    output, changes, issues = [], [], []
+    output, changes, issues = [], [], list(job["issues"])
     for step in steps:
         service = step["service"]
         if step["status"] not in ("pending", "skipped"):
@@ -249,6 +271,19 @@ def onboarding_snapshot(job):
             {"service": step["service"], **failure} for step in steps for failure in step["group_failures"]
         ],
     }
+
+
+def _archive(job, status):
+    snapshot = {**job, "status": status}
+    if job["script_id"] == "onboarding":
+        snapshot = onboarding_snapshot(snapshot)
+    fields = ("id", "script_id", "status", "started_at", "finished_at", "summary",
+              "steps", "group_failures", "source_user", "target_user")
+    try:
+        history.save({key: snapshot[key] for key in fields if key in snapshot})
+    except (OSError, sqlite3.Error):
+        logger.exception("Could not save run %s to history", job["id"])
+        job["issues"].append("This run could not be saved to history. Check the server logs and history storage.")
 
 
 def _store(job):

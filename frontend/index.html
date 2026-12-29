@@ -20,9 +20,17 @@
     <section class="onboarding-banner">
       <div>
         <h2>Automatic onboarding</h2>
-        <p>Copy Azure groups, grant Jira and Confluence access, copy Atlassian groups, then mirror Bitbucket repo permissions, with one pair of email addresses.</p>
+        <p>Prepare the target Entra account, copy Azure groups, grant Jira and Confluence access, then mirror Atlassian groups and Bitbucket repo permissions.</p>
       </div>
-      <button id="open-onboarding" class="btn primary" aria-haspopup="dialog">Open onboarding</button>
+      <div class="actions">
+        <button id="open-onboarding" class="btn primary" aria-haspopup="dialog">Open onboarding</button>
+        <button id="open-history" class="btn" aria-expanded="false" aria-controls="run-history">Run history</button>
+      </div>
+    </section>
+    <section id="run-history" class="hidden" aria-labelledby="history-title">
+      <h2 id="history-title">Run history</h2>
+      <p id="history-status" class="muted" role="status"></p>
+      <div id="history-runs"></div>
     </section>
     <div id="filters" class="filters"></div>
     <section id="grid" class="grid"></section>
@@ -64,7 +72,7 @@
       </section>
       <section id="group-failures" class="run-summary partial hidden" aria-live="polite">
         <h3>Groups not added</h3>
-        <ul id="group-failures-list"></ul>
+        <div id="group-failures-list"></div>
       </section>
       <section id="changes" class="run-summary hidden" aria-live="polite">
         <h3>Changes</h3>

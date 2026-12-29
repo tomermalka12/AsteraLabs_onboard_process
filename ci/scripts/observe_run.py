@@ -77,7 +77,8 @@ def main():
             return report_result()
     except (OSError, URLError, ValueError, KeyError) as exc:
         print(f"Observation failed: {exc}. Check APP_URL, connectivity and the run ID; "
-              "app restarts clear its run history.", file=sys.stderr)
+              "app restarts clear live run status; completed summaries remain in the app's Run history.",
+              file=sys.stderr)
         return 1
     return 0
 

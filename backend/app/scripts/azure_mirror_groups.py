@@ -38,9 +38,6 @@ def Visual_start_script():
     print(Fore.CYAN + Style.BRIGHT + border + "\n")
 
 
-Visual_start_script()
-
-
 def get_graph_token():
     """Get an access token specifically for Microsoft Graph API."""
     credential = DefaultAzureCredential()
@@ -61,23 +58,23 @@ def get_users_from_input():
 
 def get_user_object_id(user_identifier, headers):
     """Fetch the target user's 36-character Object ID (GUID) given an email or ID."""
-    encoded_identifier = urllib.parse.quote(user_identifier)
+    encoded_identifier = urllib.parse.quote(user_identifier, safe="")
     url = (
         f"https://graph.microsoft.com/v1.0/users/{encoded_identifier}?$select=id"
     )
-    response = requests.get(url, headers=headers)
+    response = requests.get(url, headers=headers, timeout=30)
     response.raise_for_status()
     return response.json()["id"]
 
 
 def get_user_group_ids(user_identifier, headers):
     """Fetch all direct non-dynamic group IDs and names a user belongs to, handling pagination."""
-    encoded_identifier = urllib.parse.quote(user_identifier)
+    encoded_identifier = urllib.parse.quote(user_identifier, safe="")
     url = f"https://graph.microsoft.com/v1.0/users/{encoded_identifier}/memberOf"
     groups = []
 
     while url:
-        response = requests.get(url, headers=headers)
+        response = requests.get(url, headers=headers, timeout=30)
         response.raise_for_status()
         data = response.json()
 
@@ -89,7 +86,7 @@ def get_user_group_ids(user_identifier, headers):
                     continue
 
                 groups.append(
-                    {"id": item["id"], "name": item.get("displayName", "N/A")}
+                    {"id": item["id"], "name": item.get("displayName") or item["id"]}
                 )
 
         # Process next page if user belongs to >100 groups
@@ -106,7 +103,11 @@ def add_user_to_group(group_id, group_name, target_object_id, headers):
         "@odata.id": f"https://graph.microsoft.com/v1.0/directoryObjects/{target_object_id}"
     }
 
-    response = requests.post(url, headers=headers, json=body)
+    try:
+        response = requests.post(url, headers=headers, json=body, timeout=30)
+    except requests.RequestException as exc:
+        print(f"{Fore.RED}Could not confirm group addition for '{group_name}' ({group_id}): {exc}")
+        return False
     if response.status_code == 204:
         print(
             f"{Fore.GREEN}Successfully added user to group: '{group_name}' ({group_id})"
@@ -120,6 +121,7 @@ def add_user_to_group(group_id, group_name, target_object_id, headers):
 
 
 def main():
+    Visual_start_script()
     report(0, "Reading inputs")
     # 1. Fetch Environment Variables & Token
     source_user = os.environ.get("AZURE_SOURCE_USER")

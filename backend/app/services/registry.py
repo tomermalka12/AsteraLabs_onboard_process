@@ -139,5 +139,14 @@ SCRIPTS = [
 ]
 
 
+ONBOARDING_PREPARATION = {
+    "id": "azure_prepare_user",
+    "name": "Prepare target Entra account",
+    "file": "azure_prepare_user.py",
+    "runner": "python",
+    "inputs": [{"key": "target_user", "target": "stdin"}],
+}
+
+
 def get_script(script_id):
     return next((s for s in SCRIPTS if s["id"] == script_id), None)

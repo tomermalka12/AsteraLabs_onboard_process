@@ -10,8 +10,9 @@ from app.services import runner
 
 
 @pytest.fixture(autouse=True)
-def disable_real_jenkins(monkeypatch):
+def isolate_runs(monkeypatch, tmp_path):
     monkeypatch.setenv("JENKINS_URL", "")
+    monkeypatch.setenv("ASTERA_RUN_HISTORY_DB", str(tmp_path / "runs.sqlite3"))
 
 
 @pytest.mark.parametrize("exit_code", [0, 1])

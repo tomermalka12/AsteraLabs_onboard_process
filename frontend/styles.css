@@ -71,6 +71,15 @@ main { padding: 28px 32px 60px; max-width: 1280px; margin: 0 auto; }
 .onboarding-steps small { font-size: 13px; color: var(--muted); overflow-wrap: anywhere; }
 .badge.pending, .badge.skipped { color: #b4c4e3; background: var(--border); }
 .onboarding .actions { flex-wrap: wrap; }
+.onboarding-banner .actions { flex-wrap: wrap; }
+#run-history { margin-bottom: 24px; }
+#history-runs summary { cursor: pointer; overflow-wrap: anywhere; }
+#history-runs details > :not(summary) { margin-top: 10px; }
+.group-copy { display: grid; justify-items: start; gap: 8px; margin: 10px 0; }
+.group-copy textarea {
+  width: 100%; padding: 8px; border: 1px solid var(--border); border-radius: 6px;
+  color: inherit; background: var(--bg-2); resize: vertical;
+}
 
 .filters { display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 22px; }
 .chip {
