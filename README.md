@@ -194,6 +194,50 @@ with `ASTERA_RUN_HISTORY_DB`). Docker Compose uses the `run-history` volume.
 The history can contain employee emails and group names: keep its directory
 private and restrict access to the app.
 
+## Run with Docker Desktop
+
+Start Docker Desktop. From the project root, copy `.env.example` to `.env`
+if you don't already have one, and fill in the credentials for the services
+you use. Then run:
+
+```bash
+docker compose up --build -d --wait
+```
+
+On macOS, if Docker reports `docker-credential-desktop` is not on `PATH`,
+add Docker Desktop's user CLI directory with `export PATH="$PATH:$HOME/.docker/bin"`
+and retry.
+
+Open [http://127.0.0.1:8000](http://127.0.0.1:8000). The app only publishes
+its port on localhost. If port 8000 is already in use, stop the other app or
+set `ASTERA_APP_PORT=8001` in `.env`, rerun the command, and open port 8001.
+
+In **Docker Desktop → Containers**, expand this Compose project and use the
+start/stop controls for the `app` container. Auto-restart is not enabled.
+The equivalent commands are:
+
+| Action | Command |
+| --- | --- |
+| Stop the app | `docker compose stop` |
+| Start the existing container | `docker compose start --wait` |
+| Apply code or `.env` changes | `docker compose up --build -d --wait` |
+| View status or logs | `docker compose ps` or `docker compose logs -f app` |
+| Remove the container, keep run history | `docker compose down` |
+
+Wait for active runs to finish before stopping the app. Completed Docker runs
+are stored in the Compose `run-history` volume, separate from native runs.
+Do not use `docker compose down -v` unless you intend to delete that history.
+
+The app's web UI starts without Azure credentials. To run Entra automation in
+Docker, configure `AZURE_TENANT_ID`, `AZURE_CLIENT_ID`, and `AZURE_CLIENT_SECRET`
+in `.env` for an approved service principal with the Graph access described
+above. Your Mac's `az login` is not available inside the container. If Jenkins
+runs directly on the Mac, set `JENKINS_URL` to its Docker Desktop host address
+(for example, `http://host.docker.internal:8080`) and keep `JENKINS_APP_URL`
+pointing at the app's published localhost port for the host Jenkins agent.
+The base image does not include PowerShell; run the standalone PowerShell
+scripts separately on a machine with `pwsh`.
+
 ## Run on macOS
 
 From the project root, prepare the Python environment once:
