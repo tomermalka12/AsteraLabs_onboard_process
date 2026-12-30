@@ -227,7 +227,7 @@ def main():
     report(5, "Resolving users")
     print(f"\n{Fore.CYAN}Resolving user UUIDs...")
     if os.getenv("ASTERA_ONBOARDING") == "1":
-        wait_minutes = int(os.getenv("BITBUCKET_INVITE_WAIT_MINUTES", "60"))
+        wait_minutes = int(os.getenv("BITBUCKET_INVITE_WAIT_MINUTES", "180"))
         poll_seconds = int(os.getenv("BITBUCKET_INVITE_POLL_SECONDS", "60"))
         try:
             source_uuid = resolve_onboarding_user(source_user, workspace, headers)
@@ -298,8 +298,10 @@ def main():
     print(Fore.CYAN + "-" * 70)
 
     if not pending_mirrors:
-        print(f"{Fore.YELLOW}No explicit individual permissions found for source user in workspace '{workspace}'. Nothing to mirror.\n")
-        report(99, "Scan finished", f"Scanned {len(repos)} repositories. No explicit permissions to mirror.")
+        unchecked = f" Could not check {len(failed_scans)}." if failed_scans else ""
+        print(f"{Fore.YELLOW}No explicit individual permissions found for source user in workspace '{workspace}'. Nothing to mirror.{unchecked}\n")
+        report(99, "Scan finished",
+               f"Scanned {len(repos)} repositories. No explicit permissions to mirror.{unchecked}")
         return
 
     print(f"\nThe following {len(pending_mirrors)} repository/repositories will be granted to target user '{target_user}':\n")

@@ -245,3 +245,40 @@ sys.exit({exit_code})
             "Bitbucket: Add to group",
         ]
         assert job["steps"][0]["summary"] == "Processed Team"
+
+
+def test_onboarding_again_runs_only_unsuccessful_steps(monkeypatch):
+    from app.services import runner
+
+    commands, exit_codes = [], {}
+
+    def command(script):
+        commands.append(script["id"])
+        exit_code = exit_codes.get(script["id"], 0)
+        change = ""
+        if exit_code == 2:
+            change = 'print(\'ASTERA_CHANGE:{"action":"Add","target":"Team","status":"failed"}\');'
+        return [sys.executable, "-c", f"import sys; sys.stdin.read(); {change} sys.exit({exit_code})"]
+
+    monkeypatch.setattr(runner, "_command", command)
+
+    def onboard(failures, **users):
+        commands.clear()
+        exit_codes.clear()
+        exit_codes.update(failures)
+        job = client.post("/api/onboarding/run", json={**ONBOARDING, **users}).json()
+        job = wait_for_job(job["id"], lambda j: j["status"] != "running")
+        return [s["status"] for s in job["steps"]]
+
+    steps = [script_id for script_id, _, _ in runner.ONBOARDING_STEPS]
+    onboard({"azure_mirror_groups": 2, "atlassian_mirror_user_groups": 1})
+    assert commands == steps[:4]
+
+    assert onboard({"azure_mirror_groups": 1}) == ["success", "failed", "success", "skipped", "skipped"]
+    assert commands == ["azure_mirror_groups"]
+
+    assert onboard({}, source_user="From@example.com") == ["success"] * 5
+    assert commands == [steps[1], steps[3], steps[4]]
+
+    onboard({})
+    assert commands == steps

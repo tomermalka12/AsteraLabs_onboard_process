@@ -196,7 +196,25 @@ def _onboarding_script(script_id):
     return registry.get_script(script_id)
 
 
+def _completed_steps(source_user, target_user):
+    """Names of the steps to skip: those that succeeded if the last run for these users had problems."""
+    try:
+        runs = history.recent_runs()
+    except (OSError, sqlite3.Error, ValueError):
+        logger.exception("Could not read run history; running every onboarding step")
+        return set()
+    users = (source_user.lower(), target_user.lower())
+    for run in runs:
+        if (run["script_id"] == "onboarding"
+                and (run["source_user"].lower(), run["target_user"].lower()) == users):
+            if run["status"] == "success":
+                break
+            return {step["name"] for step in run["steps"] if step["status"] == "success"}
+    return set()
+
+
 def start_onboarding(source_user, target_user):
+    completed = _completed_steps(source_user, target_user)
     job = _new_job("onboarding")
     job.update(source_user=source_user, target_user=target_user)
     job["steps"] = []
@@ -205,6 +223,10 @@ def start_onboarding(source_user, target_user):
         step = _new_job(script_id)
         step.update(onboarding=True, group_failures=[], name=script["name"], service=label, optional=optional,
                     status="pending", phase="Waiting", progress=0)
+        if step["name"] in completed:
+            message = "Succeeded in a previous run, so it was not run again."
+            step.update(status="success", phase="Already completed", progress=100,
+                        summary=message, output=[message])
         job["steps"].append(step)
     values = {"source_user": source_user, "target_user": target_user, "confirm": "y"}
     _store(job)
@@ -215,6 +237,8 @@ def start_onboarding(source_user, target_user):
 
 def _run_onboarding(job, values):
     for index, step in enumerate(job["steps"]):
+        if step["status"] == "success":
+            continue
         step.update(status="running", phase="Starting script", started_at=time.time())
         proc = _launch(step, _onboarding_script(step["script_id"]), values)
         if proc is not None:
@@ -223,7 +247,8 @@ def _run_onboarding(job, values):
             step["progress"] = 100
         if step["status"] == "failed" and not step["optional"]:
             for remaining in job["steps"][index + 1:]:
-                remaining.update(status="skipped", phase="Not run")
+                if remaining["status"] == "pending":
+                    remaining.update(status="skipped", phase="Not run")
             reason = f" Reason: {step['issues'][-1]}" if step["issues"] else ""
             job.update(exit_code=step["exit_code"], finished_at=time.time(),
                        summary=f"{step['service']} failed.{reason} Any changes already applied remain in place.")

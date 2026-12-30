@@ -128,13 +128,30 @@ def test_bitbucket_preview_and_update_summary(monkeypatch, capsys, confirmation,
         assert f"failed {0 if success else 1}" in events[-1]["summary"]
 
 
-@pytest.mark.parametrize("operation", ["repositories", "permissions"])
-def test_bitbucket_api_error_does_not_look_like_empty_results(monkeypatch, operation):
+@pytest.mark.parametrize("operation,error", [("repositories", SystemExit),
+                                             ("permissions", bitbucket.RepoPermissionCheckError)])
+def test_bitbucket_api_error_does_not_look_like_empty_results(monkeypatch, operation, error):
     monkeypatch.setattr(bitbucket.requests, "get", lambda *args, **kwargs:
                         SimpleNamespace(status_code=403, text="Access denied"))
-    with pytest.raises(SystemExit) as exc:
+    with pytest.raises(error):
         if operation == "repositories":
             bitbucket.get_workspace_repositories("workspace", {})
         else:
             bitbucket.get_explicit_permission("workspace", "repo", "source", {})
-    assert exc.value.code == 1
+
+
+def test_bitbucket_summary_mentions_unchecked_repositories(monkeypatch, capsys):
+    monkeypatch.setenv("ASTERA_PROGRESS", "1")
+    monkeypatch.setattr(bitbucket, "visual_start_script", lambda: None)
+    monkeypatch.setattr(bitbucket, "get_bitbucket_token", lambda: "test")
+    monkeypatch.setattr(bitbucket, "get_interactive_inputs", lambda: ("workspace", "source", "target"))
+    monkeypatch.setattr(bitbucket, "get_user_uuid", lambda *args: "{uuid}")
+    monkeypatch.setattr(bitbucket, "get_workspace_repositories", lambda *args: [{"slug": "repo"}])
+    monkeypatch.setattr(bitbucket.requests, "get", lambda *args, **kwargs:
+                        SimpleNamespace(status_code=403, text="Access denied"))
+
+    bitbucket.main()
+
+    events = [json.loads(line.split(":", 1)[1]) for line in capsys.readouterr().out.splitlines()
+              if line.startswith("ASTERA_PROGRESS:")]
+    assert events[-1]["summary"].endswith("Could not check 1.")

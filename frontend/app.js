@@ -96,7 +96,7 @@ function openModal(script) {
   $("m-purpose").textContent = script.purpose;
   $("m-warning").classList.toggle("hidden", !workflow && !script.modifies);
   $("m-warning").textContent = workflow
-    ? "This enables the target account if disabled, assigns Microsoft 365 E3 if missing, sets the company to Astera Labs, and adds both enrollment groups before setting up other access. If a step fails, earlier changes are not undone."
+    ? "This enables the target account if disabled, assigns Microsoft 365 E3 if missing, sets the company to Astera Labs, and adds both enrollment groups before setting up other access. If a step fails, earlier changes are not undone. Starting again with the same emails after a run with issues skips the steps that succeeded."
     : "This script can modify users, groups or permissions.";
   $("onboarding-steps").classList.toggle("hidden", !workflow);
   if (workflow) renderSteps();
@@ -446,7 +446,7 @@ async function run() {
       $("form").reportValidity();
       return;
     }
-    if (!confirm(`Prepare ${inputs.target_user} in Entra (enable if disabled, assign Microsoft 365 E3 if missing, set company to Astera Labs, and add both enrollment groups), then mirror access from ${inputs.source_user} and grant Jira and Confluence access? Bitbucket permissions require an accepted invitation.`)) return;
+    if (!confirm(`Prepare ${inputs.target_user} in Entra (enable if disabled, assign Microsoft 365 E3 if missing, set company to Astera Labs, and add both enrollment groups), then mirror access from ${inputs.source_user} and grant Jira and Confluence access? Bitbucket permissions require an accepted invitation. Steps that succeeded in a previous run with issues are skipped.`)) return;
     onboardingInputs = inputs;
   } else if (current.modifies && !confirm(`Run "${current.name}"? This can change data.`)) return;
   const version = ++viewVersion;

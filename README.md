@@ -47,9 +47,14 @@ emails, each valid as both an Azure sign-in name and an Atlassian email.
    workspace members, so **invite the target to the Bitbucket workspace yourself**
    (before or during onboarding). The step finds both users by exact email and
    checks every `BITBUCKET_INVITE_POLL_SECONDS` (default 60) until the target
-   accepts, for up to `BITBUCKET_INVITE_WAIT_MINUTES` (default 60). If they don't
-   accept in time, onboarding finishes with issues; run **Bitbucket Mirror Repo
-   Permissions** later.
+   accepts, for up to `BITBUCKET_INVITE_WAIT_MINUTES` (default 180). If they don't
+   accept in time, onboarding finishes with issues; start onboarding again later.
+
+**Resuming a run:** if the last saved onboarding run for the same two emails
+failed or completed with issues, **Start onboarding** skips the steps that
+succeeded and runs only the failed, partial and not-yet-run steps. After a fully
+successful run, every step runs again. To repeat a skipped step, run its script
+on its own. A run cut off by an app restart isn't saved, so it can't be resumed.
 
 Entra setup uses the same Azure credential as the mirror step. It needs Graph
 permissions and Entra roles that allow updating the target's account and
@@ -228,11 +233,35 @@ Wait for active runs to finish before stopping the app. Completed Docker runs
 are stored in the Compose `run-history` volume, separate from native runs.
 Do not use `docker compose down -v` unless you intend to delete that history.
 
-The app's web UI starts without Azure credentials. To run Entra automation in
-Docker, configure `AZURE_TENANT_ID`, `AZURE_CLIENT_ID`, and `AZURE_CLIENT_SECRET`
-in `.env` for an approved service principal with the Graph access described
-above. Your Mac's `az login` is not available inside the container. If Jenkins
-runs directly on the Mac, set `JENKINS_URL` to its Docker Desktop host address
+### Sign in to Entra from Docker
+
+The web UI starts without Azure credentials. To run Entra automation without
+an app registration, sign in with your work account **inside** the running
+container from a local terminal:
+
+```bash
+docker compose exec app az login --use-device-code --allow-no-subscriptions
+docker compose exec app az account get-access-token --resource-type ms-graph --output none
+```
+
+Follow the terminal's Microsoft sign-in prompt and complete MFA if required.
+Do not share the sign-in code. The second command checks token acquisition
+without printing the token; it does not verify permissions for user, license,
+or group changes. If you have multiple tenants, add `--tenant <tenant-id-or-domain>`
+to the login command. The signed-in account must have the necessary Entra
+roles, and company policy must permit Azure CLI and device-code sign-in. If
+sign-in is blocked or Graph returns `403`, ask your Entra admin for an
+approved authentication method or the required permissions.
+
+The Docker `azure-cli-state` volume keeps the session across container stops
+and rebuilds; it does not share your Mac's `az login`. Keep that volume
+private. Sign in again when prompted or sign out with
+`docker compose exec app az logout`. For unattended operation, an approved
+service principal can still be configured with `AZURE_TENANT_ID`,
+`AZURE_CLIENT_ID`, and `AZURE_CLIENT_SECRET` in `.env`; leave those unset to
+use your own sign-in.
+
+If Jenkins runs directly on the Mac, set `JENKINS_URL` to its Docker Desktop host address
 (for example, `http://host.docker.internal:8080`) and keep `JENKINS_APP_URL`
 pointing at the app's published localhost port for the host Jenkins agent.
 The base image does not include PowerShell; run the standalone PowerShell

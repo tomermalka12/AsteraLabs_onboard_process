@@ -6,8 +6,10 @@ services:
     env_file: .env
     environment:
       ASTERA_RUN_HISTORY_DB: /srv/.run-history/runs.sqlite3
+      AZURE_CONFIG_DIR: /root/.azure
     volumes:
       - run-history:/srv/.run-history
+      - azure-cli-state:/root/.azure
     ports:
       - "127.0.0.1:${ASTERA_APP_PORT:-8000}:8000"
     healthcheck:
@@ -18,3 +20,4 @@ services:
       start_period: 5s
 volumes:
   run-history:
+  azure-cli-state:
