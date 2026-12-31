@@ -181,6 +181,24 @@ Do not expose the unauthenticated app publicly to solve connectivity issues.
 **Build Now with an empty `APP_RUN_ID` still runs the original CI workflow**
 (Setup, Lint, Test). App-triggered observer builds skip those CI stages.
 
+## VNC Slowness Debug
+
+Enter the VM's IPv4 address or DNS name, your SSH username and password. The app
+connects over SSH and runs the checks on that VM at low priority. No sudo is
+needed and nothing is installed there. It checks the VNC server, CPU, memory,
+load, disk space, processes stuck on storage and the viewer's network latency.
+With **Apply safe fixes** set to yes, it:
+
+- lowers the priority of your own processes using 50% CPU or more, and of file
+  indexers (only an admin can raise it again; it lasts until the process ends);
+- turns off desktop animations or compositing on GNOME, Xfce, MATE or KDE, and
+  shows how to turn them back on.
+
+It never kills processes, closes sessions or deletes files. The password isn't
+saved. The VM's host key is remembered on first connection; if the VM is
+recreated with the same name, remove the old key with
+`docker compose exec app ssh-keygen -R <name>`.
+
 ## Run progress and summaries
 
 Each script run shows its status, a progress bar with percentage, output, a

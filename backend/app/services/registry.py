@@ -130,11 +130,19 @@ SCRIPTS = [
         "id": "vnc_slowness_debug",
         "name": "VNC Slowness Debug",
         "category": "Diagnostics",
-        "purpose": "Check CPU, memory, disk and network latency on a Linux host to debug VNC slowness.",
+        "purpose": "Connect to a slow or stuck VNC VM over SSH, diagnose it and apply safe, no-sudo fixes.",
         "file": "vnc_slowness_debug_script.sh",
         "runner": "bash",
-        "modifies": False,
-        "inputs": [],
+        "modifies": True,
+        "warning": "Fixes lower the priority of your busy background processes and turn off desktop effects. "
+                   "Nothing is killed, closed or deleted.",
+        "inputs": [
+            {"key": "VNC_HOST", "label": "VNC VM IPv4 address or DNS name", "target": "env"},
+            {"key": "VNC_USER", "label": "SSH username", "target": "env"},
+            {"key": "VNC_PASSWORD", "label": "SSH password", "target": "env", "type": "password"},
+            {"key": "APPLY_FIXES", "label": "Apply safe fixes?", "target": "env",
+             "type": "select", "options": ["y", "n"], "default": "y"},
+        ],
     },
 ]
 

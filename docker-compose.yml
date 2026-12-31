@@ -10,6 +10,7 @@ services:
     volumes:
       - run-history:/srv/.run-history
       - azure-cli-state:/root/.azure
+      - ssh-known-hosts:/root/.ssh
     ports:
       - "127.0.0.1:${ASTERA_APP_PORT:-8000}:8000"
     healthcheck:
@@ -21,3 +22,4 @@ services:
 volumes:
   run-history:
   azure-cli-state:
+  ssh-known-hosts:

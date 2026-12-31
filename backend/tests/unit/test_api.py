@@ -36,7 +36,9 @@ def test_missing_inputs_422():
 
 
 def test_run_read_only_script():
-    job = client.post("/api/scripts/vnc_slowness_debug/run", json={}).json()
+    # The invalid address makes the script stop before it tries to connect anywhere.
+    inputs = {"VNC_HOST": "-invalid", "VNC_USER": "user", "VNC_PASSWORD": "secret"}
+    job = client.post("/api/scripts/vnc_slowness_debug/run", json={"inputs": inputs}).json()
     for _ in range(60):
         job = client.get(f"/api/jobs/{job['id']}").json()
         if job["status"] != "running":

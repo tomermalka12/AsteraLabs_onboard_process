@@ -97,7 +97,7 @@ function openModal(script) {
   $("m-warning").classList.toggle("hidden", !workflow && !script.modifies);
   $("m-warning").textContent = workflow
     ? "This enables the target account if disabled, assigns Microsoft 365 E3 if missing, sets the company to Astera Labs, and adds both enrollment groups before setting up other access. If a step fails, earlier changes are not undone. Starting again with the same emails after a run with issues skips the steps that succeeded."
-    : "This script can modify users, groups or permissions.";
+    : script.warning || "This script can modify users, groups or permissions.";
   $("onboarding-steps").classList.toggle("hidden", !workflow);
   if (workflow) renderSteps();
   $("status").classList.add("hidden");
