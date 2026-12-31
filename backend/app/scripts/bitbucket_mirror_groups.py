@@ -155,12 +155,28 @@ def resolve_onboarding_user(email, workspace, headers, wait_seconds=0, poll_seco
         time.sleep(min(poll_seconds, remaining))
 
 
+RATE_LIMIT_POLL_SECONDS = 60
+RATE_LIMIT_MAX_RETRIES = 70  # Bitbucket's limit is a one-hour rolling window.
+
+
+def send_with_rate_limit_retry(send, url, **kwargs):
+    for _ in range(RATE_LIMIT_MAX_RETRIES):
+        res = send(url, timeout=30, **kwargs)
+        if res.status_code != 429:
+            return res
+        retry_after = str(res.headers.get("Retry-After", ""))
+        delay = int(retry_after) if retry_after.isdigit() else RATE_LIMIT_POLL_SECONDS
+        print(f"Bitbucket hourly request limit reached. Retrying in {delay}s...", flush=True)
+        time.sleep(delay)
+    return send(url, timeout=30, **kwargs)
+
+
 def get_workspace_repositories(workspace, headers):
     repositories = []
     url = f"https://api.bitbucket.org/2.0/repositories/{workspace}"
 
     while url:
-        res = requests.get(url, headers=headers, timeout=30)
+        res = send_with_rate_limit_retry(requests.get, url, headers=headers)
         if res.status_code == 200:
             data = res.json()
             repositories.extend(data.get("values", []))
@@ -186,7 +202,7 @@ class RepoPermissionCheckError(Exception):
 def get_explicit_permission(workspace, repo_slug, source_uuid, headers):
     # Keep curly braces intact in UUID as required by Bitbucket REST API
     url = f"https://api.bitbucket.org/2.0/repositories/{workspace}/{repo_slug}/permissions-config/users/{source_uuid}"
-    res = requests.get(url, headers=headers, timeout=30)
+    res = send_with_rate_limit_retry(requests.get, url, headers=headers)
     
     if res.status_code == 200:
         perm = res.json().get("permission")
@@ -204,7 +220,7 @@ def get_explicit_permission(workspace, repo_slug, source_uuid, headers):
 def grant_explicit_permission(workspace, repo_slug, target_uuid, permission, headers):
     url = f"https://api.bitbucket.org/2.0/repositories/{workspace}/{repo_slug}/permissions-config/users/{target_uuid}"
     payload = {"permission": permission}
-    res = requests.put(url, json=payload, headers=headers, timeout=30)
+    res = send_with_rate_limit_retry(requests.put, url, json=payload, headers=headers)
 
     if res.status_code in [200, 201]:
         print(f"  {Fore.GREEN}✔ Granted '{permission}' permission on '{repo_slug}'")

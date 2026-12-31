@@ -1,5 +1,6 @@
 import os
 import sys
+import time
 from pathlib import Path
 
 from dotenv import load_dotenv
@@ -34,6 +35,16 @@ def group_by_name(site, name):
     return {"id": matches[0]["groupId"], "name": name}
 
 
+def wait_before_onboarding_grant():
+    """Give the account created earlier in onboarding time to appear in Atlassian."""
+    remaining = int(os.getenv("ATLASSIAN_APP_ACCESS_WAIT_MINUTES", "10"))
+    while remaining > 0:
+        report(5, f"Waiting before granting app access ({remaining} min left)")
+        print(f"Waiting {remaining} more minute(s) before granting app access...", flush=True)
+        time.sleep(60)
+        remaining -= 1
+
+
 def grant_access():
     report(0, "Reading target user")
     jira = configured(JIRA_KEYS)
@@ -44,6 +55,8 @@ def grant_access():
     if not target_input:
         raise DirectoryError("A target user identifier is required.")
 
+    if os.getenv("ASTERA_ONBOARDING") == "1":
+        wait_before_onboarding_grant()
     report(10, "Finding user in Atlassian")
     target_id = site.resolve_user(target_input)
     report(25, "Reading app access groups")

@@ -39,7 +39,11 @@ emails, each valid as both an Azure sign-in name and an Atlassian email.
    groups (by default `jira-software-users-asteralabs` and `confluence-users`;
    override with `ATLASSIAN_APP_ACCESS_GROUPS`). It uses the `JIRA_*` settings,
    which must belong to a site admin. If this step fails (for example, no free
-   license seats), onboarding continues and reports it.
+   license seats), onboarding continues and reports it. The first time this step
+   runs during onboarding for a target, it waits
+   `ATLASSIAN_APP_ACCESS_WAIT_MINUTES` (default 10) so the new account can reach
+   Atlassian. Later onboarding runs for that target (according to the saved run
+   history) and running the script on its own don't wait.
 4. **Atlassian Mirror User Groups** copies the source's Atlassian groups to the
    target. A failure here fails onboarding.
 5. **Bitbucket Mirror Repo Permissions** copies the source's explicit repository
@@ -49,6 +53,9 @@ emails, each valid as both an Azure sign-in name and an Atlassian email.
    checks every `BITBUCKET_INVITE_POLL_SECONDS` (default 60) until the target
    accepts, for up to `BITBUCKET_INVITE_WAIT_MINUTES` (default 180). If they don't
    accept in time, onboarding finishes with issues; start onboarding again later.
+   Bitbucket allows about 1,000 repository requests per hour and each scan makes
+   about one per repository. When the limit is reached, the script waits and
+   retries, so a scan can take an hour or more.
 
 **Resuming a run:** if the last saved onboarding run for the same two emails
 failed or completed with issues, **Start onboarding** skips the steps that

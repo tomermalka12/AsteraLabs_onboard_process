@@ -140,6 +140,20 @@ def test_bitbucket_api_error_does_not_look_like_empty_results(monkeypatch, opera
             bitbucket.get_explicit_permission("workspace", "repo", "source", {})
 
 
+def test_bitbucket_rate_limit_is_retried_instead_of_skipping(monkeypatch):
+    responses = iter([
+        SimpleNamespace(status_code=429, headers={}),
+        SimpleNamespace(status_code=429, headers={"Retry-After": "5"}),
+        SimpleNamespace(status_code=200, json=lambda: {"permission": "write"}),
+    ])
+    sleeps = []
+    monkeypatch.setattr(bitbucket.requests, "get", lambda *args, **kwargs: next(responses))
+    monkeypatch.setattr(bitbucket.time, "sleep", sleeps.append)
+
+    assert bitbucket.get_explicit_permission("workspace", "repo", "source", {}) == "write"
+    assert sleeps == [60, 5]
+
+
 def test_bitbucket_summary_mentions_unchecked_repositories(monkeypatch, capsys):
     monkeypatch.setenv("ASTERA_PROGRESS", "1")
     monkeypatch.setattr(bitbucket, "visual_start_script", lambda: None)

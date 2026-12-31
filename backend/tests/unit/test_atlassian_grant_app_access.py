@@ -12,6 +12,27 @@ def test_default_access_groups_excludes_service_groups(monkeypatch):
     assert grant.access_groups() == ["jira-software-users-asteralabs", "confluence-users"]
 
 
+@pytest.mark.parametrize("onboarding,minutes", [("1", 10), ("0", 0)])
+def test_waits_only_during_onboarding(monkeypatch, onboarding, minutes):
+    for key in grant.JIRA_KEYS:
+        monkeypatch.setenv(key, "value")
+    monkeypatch.setenv("JIRA_DOMAIN", "acme.atlassian.net")
+    monkeypatch.setenv("ASTERA_ONBOARDING", onboarding)
+    monkeypatch.delenv("ATLASSIAN_APP_ACCESS_WAIT_MINUTES", raising=False)
+    monkeypatch.setattr(grant, "load_dotenv", lambda *_: None)
+    monkeypatch.setattr("builtins.input", lambda _: "target@example.com")
+    sleeps = []
+    monkeypatch.setattr(grant.time, "sleep", sleeps.append)
+
+    def resolve(*args):
+        assert sum(sleeps) == minutes * 60
+        raise grant.DirectoryError("stop after the wait")
+
+    monkeypatch.setattr(grant.JiraSite, "resolve_user", resolve)
+
+    assert grant.main() == 1
+
+
 @pytest.mark.parametrize("confirm", ["n", "y"])
 def test_grants_only_missing_access_groups(monkeypatch, capsys, confirm):
     for key, value in {"JIRA_DOMAIN": "acme.atlassian.net", "JIRA_USER": "admin@example.com",

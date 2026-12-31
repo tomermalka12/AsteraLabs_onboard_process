@@ -131,6 +131,7 @@ def _launch(job, script, values):
         env.pop("AZURE_SOURCE_USER", None)
         env.pop("AZURE_TARGET_USER", None)
         env["ASTERA_ONBOARDING"] = "1"
+        env.update(job.get("env", {}))
     stdin_lines = []
     for field in script["inputs"]:
         value = str(values.get(field["key"], field.get("default", ""))).strip()
@@ -196,25 +197,35 @@ def _onboarding_script(script_id):
     return registry.get_script(script_id)
 
 
-def _completed_steps(source_user, target_user):
-    """Names of the steps to skip: those that succeeded if the last run for these users had problems."""
+def _previous_runs():
+    """Saved onboarding runs, newest first."""
     try:
-        runs = history.recent_runs()
+        return [run for run in history.recent_runs() if run["script_id"] == "onboarding"]
     except (OSError, sqlite3.Error, ValueError):
         logger.exception("Could not read run history; running every onboarding step")
-        return set()
+        return []
+
+
+def _completed_steps(runs, source_user, target_user):
+    """Names of the steps to skip: those that succeeded if the last run for these users had problems."""
     users = (source_user.lower(), target_user.lower())
     for run in runs:
-        if (run["script_id"] == "onboarding"
-                and (run["source_user"].lower(), run["target_user"].lower()) == users):
+        if (run["source_user"].lower(), run["target_user"].lower()) == users:
             if run["status"] == "success":
                 break
             return {step["name"] for step in run["steps"] if step["status"] == "success"}
     return set()
 
 
+def _has_run_step(runs, target_user, name):
+    return any(step["name"] == name and step["status"] not in ("pending", "skipped")
+               for run in runs if run["target_user"].lower() == target_user.lower()
+               for step in run["steps"])
+
+
 def start_onboarding(source_user, target_user):
-    completed = _completed_steps(source_user, target_user)
+    runs = _previous_runs()
+    completed = _completed_steps(runs, source_user, target_user)
     job = _new_job("onboarding")
     job.update(source_user=source_user, target_user=target_user)
     job["steps"] = []
@@ -223,6 +234,8 @@ def start_onboarding(source_user, target_user):
         step = _new_job(script_id)
         step.update(onboarding=True, group_failures=[], name=script["name"], service=label, optional=optional,
                     status="pending", phase="Waiting", progress=0)
+        if script_id == "atlassian_grant_app_access" and _has_run_step(runs, target_user, script["name"]):
+            step["env"] = {"ATLASSIAN_APP_ACCESS_WAIT_MINUTES": "0"}
         if step["name"] in completed:
             message = "Succeeded in a previous run, so it was not run again."
             step.update(status="success", phase="Already completed", progress=100,

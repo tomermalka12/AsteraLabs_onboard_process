@@ -247,6 +247,38 @@ sys.exit({exit_code})
         assert job["steps"][0]["summary"] == "Processed Team"
 
 
+def test_app_access_waits_only_the_first_time_for_a_target(monkeypatch):
+    from app.services import runner
+
+    exit_codes, waits = {"azure_prepare_user": 1}, []
+
+    def command(script):
+        sid = script["id"]
+        code = ("import os, sys; sys.stdin.read(); "
+                "print(os.getenv('ATLASSIAN_APP_ACCESS_WAIT_MINUTES', 'default')); "
+                f"sys.exit({exit_codes.get(sid, 0)})")
+        return [sys.executable, "-c", code]
+
+    monkeypatch.delenv("ATLASSIAN_APP_ACCESS_WAIT_MINUTES", raising=False)
+    monkeypatch.setattr(runner, "_command", command)
+
+    def onboard(**users):
+        job = client.post("/api/onboarding/run", json={**ONBOARDING, **users}).json()
+        job = wait_for_job(job["id"], lambda j: j["status"] != "running")
+        output = job["output"]
+        header = "--- Atlassian Grant Jira & Confluence Access ---"
+        if header in output:
+            waits.append(output[output.index(header) + 1])
+
+    onboard()  # stops at Entra setup, before app access
+    exit_codes.clear()
+    onboard()
+    onboard(source_user="other@example.com", target_user="TO@example.com")
+    onboard(target_user="new@example.com")
+
+    assert waits == ["default", "0", "default"]
+
+
 def test_onboarding_again_runs_only_unsuccessful_steps(monkeypatch):
     from app.services import runner
 
